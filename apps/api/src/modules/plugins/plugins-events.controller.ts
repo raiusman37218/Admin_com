@@ -160,43 +160,46 @@ export class PluginsAndEventsController {
         payload: { message: "Test event from CommerceOS", workspaceId: tenant.workspaceId, hookName },
       });
 
-      return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
-        if (!job) {
-          // Queue offline -> log test dispatch attempt cleanly or dispatch to configured HTTPS endpoint
-          const [pluginRow] = await tx
+      if (!job) {
+        // Queue offline -> read configured URL first, then dispatch external HTTP outside DB transaction
+        const pluginRow = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+          const [row] = await tx
             .select()
             .from(installedPlugins)
             .where(and(eq(installedPlugins.workspaceId, tenant.workspaceId), eq(installedPlugins.pluginKey, pluginKey)))
             .limit(1);
+          return row;
+        });
 
-          const targetUrl = pluginRow?.webhookUrl || "";
-          let status = "failed";
-          let httpStatus: number | null = null;
-          let message = "No webhook URL configured on this plugin.";
+        const targetUrl = pluginRow?.webhookUrl || "";
+        let status = "failed";
+        let httpStatus: number | null = null;
+        let message = "No webhook URL configured on this plugin.";
 
-          if (targetUrl) {
-            try {
-              await this.crypto.assertSafeExternalUrlAsync(targetUrl);
-              const res = await fetch(targetUrl, {
-                method: "POST",
-                headers: { "Content-Type": "application/json", "X-CommerceOS-Event": hookName },
-                body: JSON.stringify({
-                  event: hookName,
-                  test: true,
-                  workspaceId: tenant.workspaceId,
-                  timestamp: new Date().toISOString(),
-                }),
-                redirect: "manual",
-                signal: AbortSignal.timeout(8000),
-              });
-              httpStatus = res.status;
-              status = res.ok ? "success" : "failed";
-              message = res.ok ? `Delivered HTTP ${res.status}` : `Endpoint returned HTTP ${res.status}`;
-            } catch (err: unknown) {
-              message = err instanceof Error ? err.message : "Webhook delivery failed";
-            }
+        if (targetUrl) {
+          try {
+            await this.crypto.assertSafeExternalUrlAsync(targetUrl);
+            const res = await fetch(targetUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-CommerceOS-Event": hookName },
+              body: JSON.stringify({
+                event: hookName,
+                test: true,
+                workspaceId: tenant.workspaceId,
+                timestamp: new Date().toISOString(),
+              }),
+              redirect: "manual",
+              signal: AbortSignal.timeout(8000),
+            });
+            httpStatus = res.status;
+            status = res.ok ? "success" : "failed";
+            message = res.ok ? `Delivered HTTP ${res.status}` : `Endpoint returned HTTP ${res.status}`;
+          } catch (err: unknown) {
+            message = err instanceof Error ? err.message : "Webhook delivery failed";
           }
+        }
 
+        return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
           await tx.insert(webhookDeliveries).values({
             workspaceId: tenant.workspaceId,
             pluginKey,
@@ -207,10 +210,14 @@ export class PluginsAndEventsController {
             attemptCount: 1,
             message,
           });
-        }
+          const payload = await this.fetchPluginsPayload(tx, tenant);
+          return { success: true, queued: false, ...payload };
+        });
+      }
 
+      return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
         const payload = await this.fetchPluginsPayload(tx, tenant);
-        return { success: true, queued: Boolean(job), ...payload };
+        return { success: true, queued: true, ...payload };
       });
     }
 
@@ -388,70 +395,72 @@ export class PluginsAndEventsController {
   ) {
     const eventName = String(body.eventName || "PageView");
 
-    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+    const domainSettings = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       const storeRows = await tx.select().from(stores).where(eq(stores.workspaceId, tenant.workspaceId));
       const activeStore = tenant.storeId ? storeRows.find((s) => s.id === tenant.storeId) : storeRows[0];
-      const domainSettings = ((activeStore?.settings || {}) as Record<string, unknown>).domainSettings as
+      return ((activeStore?.settings || {}) as Record<string, unknown>).domainSettings as
         | Record<string, unknown>
         | undefined;
+    });
 
-      const pixelId = String(domainSettings?.metaPixelId || "").trim();
-      const encryptedToken = String(domainSettings?.metaCapiAccessTokenEncrypted || "").trim();
-      const accessToken = encryptedToken
-        ? this.crypto.decryptJson<{ token?: string }>(encryptedToken).token || ""
-        : String(domainSettings?.metaCapiAccessToken || "").trim();
+    const pixelId = String(domainSettings?.metaPixelId || "").trim();
+    const encryptedToken = String(domainSettings?.metaCapiAccessTokenEncrypted || "").trim();
+    const accessToken = encryptedToken
+      ? this.crypto.decryptJson<{ token?: string }>(encryptedToken).token || ""
+      : String(domainSettings?.metaCapiAccessToken || "").trim();
 
-      if (!pixelId || !accessToken) {
-        throw new BadRequestException({
-          error:
-            "Meta Pixel ID and Conversions API Access Token must be configured in Settings before dispatching a live CAPI test event.",
-          reason: "capi_token_not_configured",
-        });
+    if (!pixelId || !accessToken) {
+      throw new BadRequestException({
+        error:
+          "Meta Pixel ID and Conversions API Access Token must be configured in Settings before dispatching a live CAPI test event.",
+        reason: "capi_token_not_configured",
+      });
+    }
+
+    const eventId = `test-${Date.now()}`;
+    const testCode = String(body.testEventCode || domainSettings?.metaTestEventCode || "").trim();
+    const url = `https://graph.facebook.com/v20.0/${encodeURIComponent(pixelId)}/events?access_token=${encodeURIComponent(accessToken)}`;
+
+    let ok = false;
+    let httpStatus = 0;
+    let traceId: string | null = null;
+    let eventsReceived: number | null = null;
+    let errorMessage: string | null = null;
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          data: [
+            {
+              event_name: eventName,
+              event_time: Math.floor(Date.now() / 1000),
+              event_id: eventId,
+              action_source: "website",
+              custom_data: body.value
+                ? { currency: tenant.storeCurrency, value: Number(body.value) }
+                : undefined,
+            },
+          ],
+          ...(testCode ? { test_event_code: testCode } : {}),
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      httpStatus = res.status;
+      const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      ok = res.ok;
+      traceId = typeof json.fbtrace_id === "string" ? json.fbtrace_id : null;
+      eventsReceived = typeof json.events_received === "number" ? json.events_received : null;
+      if (!res.ok) {
+        const errObj = json.error as Record<string, unknown> | undefined;
+        errorMessage = String(errObj?.message || `Meta Graph API returned HTTP ${res.status}`);
       }
+    } catch (err: unknown) {
+      errorMessage = err instanceof Error ? err.message : "Failed to reach Meta Graph API";
+    }
 
-      const eventId = `test-${Date.now()}`;
-      const testCode = String(body.testEventCode || domainSettings?.metaTestEventCode || "").trim();
-      const url = `https://graph.facebook.com/v20.0/${encodeURIComponent(pixelId)}/events?access_token=${encodeURIComponent(accessToken)}`;
-
-      let ok = false;
-      let httpStatus = 0;
-      let traceId: string | null = null;
-      let eventsReceived: number | null = null;
-      let errorMessage: string | null = null;
-
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            data: [
-              {
-                event_name: eventName,
-                event_time: Math.floor(Date.now() / 1000),
-                event_id: eventId,
-                action_source: "website",
-                custom_data: body.value
-                  ? { currency: tenant.storeCurrency, value: Number(body.value) }
-                  : undefined,
-              },
-            ],
-            ...(testCode ? { test_event_code: testCode } : {}),
-          }),
-          signal: AbortSignal.timeout(10000),
-        });
-        httpStatus = res.status;
-        const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-        ok = res.ok;
-        traceId = typeof json.fbtrace_id === "string" ? json.fbtrace_id : null;
-        eventsReceived = typeof json.events_received === "number" ? json.events_received : null;
-        if (!res.ok) {
-          const errObj = json.error as Record<string, unknown> | undefined;
-          errorMessage = String(errObj?.message || `Meta Graph API returned HTTP ${res.status}`);
-        }
-      } catch (err: unknown) {
-        errorMessage = err instanceof Error ? err.message : "Failed to reach Meta Graph API";
-      }
-
+    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       const [row] = await tx
         .insert(pixelEvents)
         .values({

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { BadRequestException, Body, Controller, Get, Patch, Post, Query } from "@nestjs/common";
-import { and, asc, desc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
+import { BadRequestException, Body, ConflictException, Controller, Get, Patch, Post, Query } from "@nestjs/common";
+import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { fromMinorUnits, isDeliveredOrderStatus, toMinorUnits } from "@commerce-os/shared";
 import { DatabaseService } from "../../db";
 import {
@@ -462,6 +462,7 @@ export class FinanceController {
             : existing.amountMinor;
         if (nextAmountMinor <= 0) throw new BadRequestException("Amount must be greater than zero.");
 
+        const now = new Date();
         const [updated] = await tx
           .update(financeTransactions)
           .set({
@@ -473,10 +474,29 @@ export class FinanceController {
             ...(patch.counterparty !== undefined ? { counterparty: String(patch.counterparty).slice(0, 160) } : {}),
             ...(patch.reference !== undefined ? { reference: String(patch.reference).slice(0, 160) } : {}),
             ...(patch.note !== undefined ? { note: String(patch.note).slice(0, 500) } : {}),
-            updatedAt: new Date(),
+            updatedAt: now,
           })
           .where(eq(financeTransactions.id, existing.id))
           .returning();
+
+        // Keep paired transfer leg balanced when amount/date/reference/note changes
+        if (existing.transferGroupId) {
+          await tx
+            .update(financeTransactions)
+            .set({
+              amountMinor: nextAmountMinor,
+              ...(patch.occurredOn ? { occurredOn: String(patch.occurredOn).slice(0, 10) } : {}),
+              ...(patch.reference !== undefined ? { reference: String(patch.reference).slice(0, 160) } : {}),
+              ...(patch.note !== undefined ? { note: String(patch.note).slice(0, 500) } : {}),
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(financeTransactions.workspaceId, tenant.workspaceId),
+                eq(financeTransactions.transferGroupId, existing.transferGroupId),
+              ),
+            );
+        }
 
         return { success: true, transaction: updated };
       }
@@ -953,19 +973,39 @@ export class FinanceController {
     @Body() body: { id?: string; voided?: boolean },
   ) {
     if (!body.id) throw new BadRequestException("Transaction id is required.");
+    const nextVoided = body.voided !== false;
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
-      const [updated] = await tx
-        .update(financeTransactions)
-        .set({
-          voided: body.voided !== false,
-          voidedAt: body.voided !== false ? new Date() : null,
-          voidedBy: body.voided !== false ? tenant.userId : null,
-        })
+      const [existing] = await tx
+        .select()
+        .from(financeTransactions)
         .where(
           and(
             eq(financeTransactions.id, body.id!),
             eq(financeTransactions.workspaceId, tenant.workspaceId),
           ),
+        )
+        .limit(1);
+      if (!existing) throw new BadRequestException("Transaction not found.");
+
+      const now = new Date();
+      const [updated] = await tx
+        .update(financeTransactions)
+        .set({
+          voided: nextVoided,
+          voidedAt: nextVoided ? now : null,
+          voidedBy: nextVoided ? tenant.userId : null,
+          updatedAt: now,
+        })
+        .where(
+          existing.transferGroupId
+            ? and(
+                eq(financeTransactions.workspaceId, tenant.workspaceId),
+                eq(financeTransactions.transferGroupId, existing.transferGroupId),
+              )
+            : and(
+                eq(financeTransactions.id, existing.id),
+                eq(financeTransactions.workspaceId, tenant.workspaceId),
+              ),
         )
         .returning();
 
@@ -977,8 +1017,8 @@ export class FinanceController {
             actorRole: tenant.roleSlug,
             action: "finance.transaction_voided",
             entityType: "finance_transaction",
-            entityId: updated.id,
-            newValue: { voided: updated.voided },
+            entityId: existing.id,
+            newValue: { voided: updated.voided, transferGroupId: existing.transferGroupId || null },
             requestId: tenant.requestId,
           },
           tx,
@@ -1059,135 +1099,278 @@ export class FinanceController {
       notes?: string;
     },
   ) {
-    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
-      // Action: sync settlements via configured CourierAdapterRegistry
-      if (body.action === "sync") {
-        const accounts = await tx
+    // Action: sync settlements via configured CourierAdapterRegistry (external HTTP runs outside DB transaction)
+    if (body.action === "sync") {
+      const { accounts, trackedOrders } = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+        const accRows = await tx
           .select()
           .from(courierAccounts)
           .where(and(eq(courierAccounts.workspaceId, tenant.workspaceId), eq(courierAccounts.status, "active")));
 
-        const trackedOrders = await tx
+        const ordRows = await tx
           .select()
           .from(orders)
           .where(buildStoreScopeCondition(orders.workspaceId, orders.storeId, tenant))
           .orderBy(desc(orders.createdAt))
           .limit(200);
 
-        let synced = 0;
-        const failed: Array<{ orderNumber: string; error: string }> = [];
+        return { accounts: accRows, trackedOrders: ordRows };
+      });
 
-        for (const o of trackedOrders) {
-          if (!o.courierTrackingNumber) continue;
-          const acc = accounts.find((a) => a.id === o.courierAccountId) || accounts.find((a) => a.provider === o.courierProvider);
-          if (!acc) continue;
-          const adapter = this.adapterRegistry.get(acc.provider);
-          if (!adapter.fetchPaymentStatus) continue;
-          try {
-            const creds = acc.credentialsEncrypted
-              ? this.crypto.decryptJson<Record<string, string>>(acc.credentialsEncrypted)
-              : {};
-            const sett = await adapter.fetchPaymentStatus(
-              {
-                workspaceId: tenant.workspaceId,
-                courierAccountId: acc.id,
-                provider: acc.provider as Parameters<typeof adapter.fetchPaymentStatus>[0]["provider"],
-                apiBaseUrl: acc.apiBaseUrl,
-                merchantId: acc.merchantId,
-                pickupAddressCode: acc.pickupAddressCode,
-                credentials: creds,
-                settings: acc.settings,
-              },
-              o.courierTrackingNumber,
-            );
-            if (sett) {
-              const expectedNetMinor = Math.max(
-                0,
-                sett.invoiceAmountMinor - sett.feeMinor - sett.taxMinor - sett.reversalFeeMinor - sett.reversalTaxMinor,
-              );
-              await tx
-                .insert(courierSettlements)
-                .values({
-                  workspaceId: tenant.workspaceId,
-                  orderId: o.id,
-                  courierAccountId: acc.id,
-                  courierProvider: acc.provider,
-                  orderNumber: o.orderNumber,
-                  trackingNumber: o.courierTrackingNumber,
-                  courierStatus: sett.settled ? "Settled" : "Awaiting Settlement",
-                  currencyCode: o.currencyCode,
-                  invoicePaymentMinor: sett.invoiceAmountMinor,
-                  transactionTaxMinor: sett.taxMinor,
-                  transactionFeeMinor: sett.feeMinor,
-                  reversalTaxMinor: sett.reversalTaxMinor,
-                  reversalFeeMinor: sett.reversalFeeMinor,
-                  expectedNetMinor,
-                  courierSettled: sett.settled,
-                  settlementDate: sett.settlementDate ? new Date(sett.settlementDate) : null,
-                  cprNumber1: sett.batchReference || null,
-                  paymentStatus: sett.settled ? "settled" : "awaiting",
-                  lastSyncedAt: new Date(),
-                  rawResponse: sett.rawResponse,
-                })
-                .onConflictDoUpdate({
-                  target: courierSettlements.orderId,
-                  set: {
-                    courierStatus: sett.settled ? "Settled" : "Awaiting Settlement",
-                    invoicePaymentMinor: sett.invoiceAmountMinor,
-                    transactionTaxMinor: sett.taxMinor,
-                    transactionFeeMinor: sett.feeMinor,
-                    reversalTaxMinor: sett.reversalTaxMinor,
-                    reversalFeeMinor: sett.reversalFeeMinor,
-                    expectedNetMinor,
-                    courierSettled: sett.settled,
-                    cprNumber1: sett.batchReference || null,
-                    paymentStatus: sett.settled ? "settled" : "awaiting",
-                    lastSyncedAt: new Date(),
-                    rawResponse: sett.rawResponse,
-                    updatedAt: new Date(),
-                  },
-                });
-              synced += 1;
-            }
-          } catch (err: unknown) {
-            failed.push({
-              orderNumber: o.orderNumber,
-              error: err instanceof Error ? err.message : "Settlement sync error",
-            });
+      const fetchedSettlements: Array<{
+        order: typeof orders.$inferSelect;
+        acc: typeof courierAccounts.$inferSelect;
+        sett: NonNullable<Awaited<ReturnType<NonNullable<ReturnType<CourierAdapterRegistry["get"]>["fetchPaymentStatus"]>>>>;
+      }> = [];
+      const failed: Array<{ orderNumber: string; error: string }> = [];
+
+      for (const o of trackedOrders) {
+        if (!o.courierTrackingNumber) continue;
+        const acc = accounts.find((a) => a.id === o.courierAccountId) || accounts.find((a) => a.provider === o.courierProvider);
+        if (!acc) continue;
+        const adapter = this.adapterRegistry.get(acc.provider);
+        if (!adapter.fetchPaymentStatus) continue;
+        try {
+          const creds = acc.credentialsEncrypted
+            ? this.crypto.decryptJson<Record<string, string>>(acc.credentialsEncrypted)
+            : {};
+          const sett = await adapter.fetchPaymentStatus(
+            {
+              workspaceId: tenant.workspaceId,
+              courierAccountId: acc.id,
+              provider: acc.provider as Parameters<typeof adapter.fetchPaymentStatus>[0]["provider"],
+              apiBaseUrl: acc.apiBaseUrl,
+              merchantId: acc.merchantId,
+              pickupAddressCode: acc.pickupAddressCode,
+              credentials: creds,
+              settings: acc.settings,
+            },
+            o.courierTrackingNumber,
+          );
+          if (sett) {
+            fetchedSettlements.push({ order: o, acc, sett });
           }
+        } catch (err: unknown) {
+          failed.push({
+            orderNumber: o.orderNumber,
+            error: err instanceof Error ? err.message : "Settlement sync error",
+          });
         }
-        return { success: true, synced, failed };
       }
 
-      // Action: void a settlement batch
+      const synced = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+        let count = 0;
+        for (const { order: o, acc, sett } of fetchedSettlements) {
+          const expectedNetMinor = Math.max(
+            0,
+            sett.invoiceAmountMinor - sett.feeMinor - sett.taxMinor - sett.reversalFeeMinor - sett.reversalTaxMinor,
+          );
+          await tx
+            .insert(courierSettlements)
+            .values({
+              workspaceId: tenant.workspaceId,
+              orderId: o.id,
+              courierAccountId: acc.id,
+              courierProvider: acc.provider,
+              orderNumber: o.orderNumber,
+              trackingNumber: o.courierTrackingNumber!,
+              courierStatus: sett.settled ? "Settled" : "Awaiting Settlement",
+              currencyCode: o.currencyCode,
+              invoicePaymentMinor: sett.invoiceAmountMinor,
+              transactionTaxMinor: sett.taxMinor,
+              transactionFeeMinor: sett.feeMinor,
+              reversalTaxMinor: sett.reversalTaxMinor,
+              reversalFeeMinor: sett.reversalFeeMinor,
+              expectedNetMinor,
+              courierSettled: sett.settled,
+              settlementDate: sett.settlementDate ? new Date(sett.settlementDate) : null,
+              cprNumber1: sett.batchReference || null,
+              paymentStatus: sett.settled ? "settled" : "awaiting",
+              lastSyncedAt: new Date(),
+              rawResponse: sett.rawResponse,
+            })
+            .onConflictDoUpdate({
+              target: courierSettlements.orderId,
+              set: {
+                courierStatus: sett.settled ? "Settled" : "Awaiting Settlement",
+                invoicePaymentMinor: sett.invoiceAmountMinor,
+                transactionTaxMinor: sett.taxMinor,
+                transactionFeeMinor: sett.feeMinor,
+                reversalTaxMinor: sett.reversalTaxMinor,
+                reversalFeeMinor: sett.reversalFeeMinor,
+                expectedNetMinor,
+                courierSettled: sett.settled,
+                cprNumber1: sett.batchReference || null,
+                paymentStatus: sett.settled ? "settled" : "awaiting",
+                lastSyncedAt: new Date(),
+                rawResponse: sett.rawResponse,
+                updatedAt: new Date(),
+              },
+            });
+          count += 1;
+        }
+        return count;
+      });
+
+      return { success: true, synced, failed };
+    }
+
+    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      // Action: void a settlement batch (also voids cashbook receipt and unlinks settlements)
       if (body.action === "void_batch" && body.batchId) {
+        const [existingBatch] = await tx
+          .select()
+          .from(settlementBatches)
+          .where(and(eq(settlementBatches.id, body.batchId), eq(settlementBatches.workspaceId, tenant.workspaceId)))
+          .limit(1);
+        if (!existingBatch) throw new BadRequestException("Settlement batch not found.");
+
+        const now = new Date();
         const [voided] = await tx
           .update(settlementBatches)
-          .set({ status: "voided", voidedAt: new Date(), voidedBy: tenant.userId, updatedAt: new Date() })
-          .where(and(eq(settlementBatches.id, body.batchId), eq(settlementBatches.workspaceId, tenant.workspaceId)))
+          .set({ status: "voided", voidedAt: now, voidedBy: tenant.userId, updatedAt: now })
+          .where(eq(settlementBatches.id, existingBatch.id))
           .returning();
+
+        await tx
+          .update(financeTransactions)
+          .set({ voided: true, voidedAt: now, voidedBy: tenant.userId, updatedAt: now })
+          .where(
+            and(
+              eq(financeTransactions.workspaceId, tenant.workspaceId),
+              eq(financeTransactions.source, "settlement_batch"),
+              eq(financeTransactions.reference, existingBatch.batchNumber),
+              eq(financeTransactions.voided, false),
+            ),
+          );
+
+        const batchItemRows = await tx
+          .select({ settlementId: settlementBatchItems.settlementId })
+          .from(settlementBatchItems)
+          .where(
+            and(
+              eq(settlementBatchItems.workspaceId, tenant.workspaceId),
+              eq(settlementBatchItems.batchId, existingBatch.id),
+            ),
+          );
+        if (batchItemRows.length > 0) {
+          await tx
+            .update(courierSettlements)
+            .set({ paymentStatus: "settled", updatedAt: now })
+            .where(
+              and(
+                eq(courierSettlements.workspaceId, tenant.workspaceId),
+                inArray(
+                  courierSettlements.id,
+                  batchItemRows.map((i) => i.settlementId),
+                ),
+              ),
+            );
+        }
+
+        await tx
+          .delete(settlementBatchItems)
+          .where(
+            and(
+              eq(settlementBatchItems.workspaceId, tenant.workspaceId),
+              eq(settlementBatchItems.batchId, existingBatch.id),
+            ),
+          );
+
         return { success: true, batch: voided };
       }
 
-      // Default: record a reconciled settlement batch
+      // Default: record a reconciled settlement batch (guarded against double-reconciliation)
       const batchNumber = String(body.batchNumber || body.cprNumber || "").trim();
       if (!batchNumber) throw new BadRequestException("Batch / CPR number is required.");
       const cur = tenant.storeCurrency;
       const receivedMinor = toMinorUnits(Number(body.bankReceived || 0), cur);
 
-      const [batch] = await tx
-        .insert(settlementBatches)
-        .values({
-          workspaceId: tenant.workspaceId,
-          courierProvider: String(body.courierProvider || "postex"),
-          batchNumber,
-          currencyCode: cur,
-          bankReceivedMinor: receivedMinor,
-          bankReceivedDate: body.bankReceivedDate || new Date().toISOString().slice(0, 10),
-          status: receivedMinor > 0 ? "reconciled" : "open",
-          notes: String(body.notes || ""),
-        })
-        .returning();
+      const lockedExisting = await tx.execute(
+        sql`SELECT id, status FROM settlement_batches WHERE workspace_id = ${tenant.workspaceId} AND batch_number = ${batchNumber} LIMIT 1 FOR UPDATE`,
+      );
+      const existingRow = lockedExisting[0] as { id: string; status: string } | undefined;
+      if (existingRow && (existingRow.status === "reconciled" || existingRow.status === "voided")) {
+        throw new ConflictException(`Settlement batch "${batchNumber}" has already been ${existingRow.status}.`);
+      }
+
+      // Match courier_settlements referencing this CPR / batchNumber
+      const matchingSettlements = await tx
+        .select()
+        .from(courierSettlements)
+        .where(
+          and(
+            eq(courierSettlements.workspaceId, tenant.workspaceId),
+            or(eq(courierSettlements.cprNumber1, batchNumber), eq(courierSettlements.cprNumber2, batchNumber)),
+          ),
+        );
+      const expectedGrossMinor = matchingSettlements.reduce((s, p) => s + p.invoicePaymentMinor, 0);
+      const expectedBankMinor = matchingSettlements.reduce((s, p) => s + p.expectedNetMinor, 0);
+
+      const [batch] = existingRow
+        ? await tx
+            .update(settlementBatches)
+            .set({
+              courierProvider: String(body.courierProvider || "postex"),
+              currencyCode: cur,
+              expectedGrossMinor: expectedGrossMinor || undefined,
+              expectedBankMinor: expectedBankMinor || undefined,
+              bankReceivedMinor: receivedMinor,
+              bankReceivedDate: body.bankReceivedDate || new Date().toISOString().slice(0, 10),
+              status: receivedMinor > 0 ? "reconciled" : "open",
+              notes: String(body.notes || ""),
+              updatedAt: new Date(),
+            })
+            .where(eq(settlementBatches.id, existingRow.id))
+            .returning()
+        : await tx
+            .insert(settlementBatches)
+            .values({
+              workspaceId: tenant.workspaceId,
+              courierProvider: String(body.courierProvider || "postex"),
+              batchNumber,
+              currencyCode: cur,
+              expectedGrossMinor,
+              expectedBankMinor,
+              bankReceivedMinor: receivedMinor,
+              bankReceivedDate: body.bankReceivedDate || new Date().toISOString().slice(0, 10),
+              status: receivedMinor > 0 ? "reconciled" : "open",
+              notes: String(body.notes || ""),
+            })
+            .returning();
+
+      if (matchingSettlements.length > 0) {
+        await tx
+          .delete(settlementBatchItems)
+          .where(
+            and(
+              eq(settlementBatchItems.workspaceId, tenant.workspaceId),
+              eq(settlementBatchItems.batchId, batch.id),
+            ),
+          );
+        await tx.insert(settlementBatchItems).values(
+          matchingSettlements.map((s) => ({
+            workspaceId: tenant.workspaceId,
+            batchId: batch.id,
+            settlementId: s.id,
+            expectedNetMinor: s.expectedNetMinor,
+            allocatedReceivedMinor: s.expectedNetMinor,
+            carriedForwardMinor: 0,
+          })),
+        );
+        await tx
+          .update(courierSettlements)
+          .set({ paymentStatus: "reconciled", courierSettled: true, updatedAt: new Date() })
+          .where(
+            and(
+              eq(courierSettlements.workspaceId, tenant.workspaceId),
+              inArray(
+                courierSettlements.id,
+                matchingSettlements.map((s) => s.id),
+              ),
+            ),
+          );
+      }
 
       if (receivedMinor > 0) {
         const targetAccId =

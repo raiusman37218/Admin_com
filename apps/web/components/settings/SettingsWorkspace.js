@@ -95,6 +95,16 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
   const [auditEntityFilter, setAuditEntityFilter] = useState("all");
   const [auditSearch, setAuditSearch] = useState("");
 
+  // Scoped API Keys
+  const [apiKeys, setApiKeys] = useState([]);
+  const [apiKeysLoading, setApiKeysLoading] = useState(false);
+  const [newKeyName, setNewKeyName] = useState("");
+  const [newKeyStoreId, setNewKeyStoreId] = useState("");
+  const [newKeyScopes, setNewKeyScopes] = useState(["orders:read", "orders:write", "products:read", "inventory:read"]);
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [createdKeySecret, setCreatedKeySecret] = useState("");
+  const [keyCopied, setKeyCopied] = useState(false);
+
   useEffect(() => {
     if (tenant?.activeWorkspace) {
       setWsName(tenant.activeWorkspace.name || "");
@@ -167,15 +177,37 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
     }
   }, [auditEntityFilter, auditSearch]);
 
+  const loadApiKeys = useCallback(async () => {
+    setApiKeysLoading(true);
+    try {
+      const [keysRes, teamRes] = await Promise.all([
+        apiFetch("/api/v1/api-keys", { cache: "no-store" }),
+        allPermissions.length === 0 ? apiFetch("/api/v1/team", { cache: "no-store" }) : Promise.resolve(null),
+      ]);
+      if (keysRes.ok) {
+        const d = await keysRes.json();
+        setApiKeys(d.apiKeys || []);
+      }
+      if (teamRes && teamRes.ok) {
+        const td = await teamRes.json();
+        setAllPermissions(td.permissions || []);
+      }
+    } finally {
+      setApiKeysLoading(false);
+    }
+  }, [allPermissions.length]);
+
   useEffect(() => {
     if (["store", "payments", "shipping", "tracking"].includes(activeTab)) {
       loadStoreConfig();
     } else if (activeTab === "team" || activeTab === "roles") {
       loadTeamAndRoles();
+    } else if (activeTab === "api-keys") {
+      loadApiKeys();
     } else if (activeTab === "audit") {
       loadAuditLogs();
     }
-  }, [activeTab, loadStoreConfig, loadTeamAndRoles, loadAuditLogs]);
+  }, [activeTab, loadStoreConfig, loadTeamAndRoles, loadApiKeys, loadAuditLogs]);
 
   async function handleSaveWorkspace(e) {
     e.preventDefault();
@@ -389,6 +421,64 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
     await loadTeamAndRoles();
   }
 
+  async function handleCreateApiKey(e) {
+    e.preventDefault();
+    if (!newKeyName.trim() || creatingKey) return;
+    setCreatingKey(true);
+    setError("");
+    setNotice("");
+    setCreatedKeySecret("");
+    try {
+      const res = await apiFetch("/api/v1/api-keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: newKeyName.trim(),
+          storeId: newKeyStoreId || undefined,
+          scopes: newKeyScopes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Unable to create API key.");
+      setNewKeyName("");
+      if (data.apiKey?.secretKeyOnce) {
+        setCreatedKeySecret(data.apiKey.secretKeyOnce);
+      }
+      setNotice(`API key "${data.apiKey?.name || "Key"}" created. Copy the secret token now — it will not be shown again.`);
+      await loadApiKeys();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCreatingKey(false);
+    }
+  }
+
+  async function handleRevokeApiKey(keyRow) {
+    const run = async () => {
+      setError("");
+      setNotice("");
+      const res = await apiFetch(`/api/v1/api-keys/${keyRow.id}`, { method: "DELETE" });
+      if (res.ok) {
+        setNotice(`Revoked API key "${keyRow.name}".`);
+        await loadApiKeys();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setError(d.error || "Unable to revoke API key.");
+      }
+    };
+    if (onConfirmAction) {
+      onConfirmAction({
+        title: "Revoke API Key",
+        message: `Revoke API key "${keyRow.name}" (${keyRow.keyPrefix}...)? Any scripts or integrations using this key will immediately stop authenticating.`,
+        confirmLabel: "Revoke Key",
+        danger: true,
+        onConfirm: run,
+      });
+    } else {
+      await run();
+    }
+  }
+
   const tabs = [
     { id: "workspace", label: "Workspace", icon: Building2 },
     { id: "store", label: "Active Store", icon: Store },
@@ -397,6 +487,7 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
     { id: "tracking", label: "Meta Pixel & CAPI", icon: Target },
     { id: "team", label: "Team & Invites", icon: Users },
     { id: "roles", label: "Roles & RBAC", icon: Shield },
+    { id: "api-keys", label: "API Keys", icon: KeyRound },
     { id: "audit", label: "Audit Logs", icon: History },
     { id: "health", label: "System Health", icon: Activity },
   ];
@@ -1045,7 +1136,148 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
         </div>
       )}
 
-      {/* 8. IMMUTABLE AUDIT LOGS VIEWER */}
+      {/* 8. SCOPED API KEYS */}
+      {activeTab === "api-keys" && (
+        <div style={{ display: "grid", gap: "18px" }}>
+          <form onSubmit={handleCreateApiKey} className="adminCard" style={{ padding: "20px", display: "grid", gap: "14px" }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: "17px" }}>Create Scoped API Key</h2>
+              <p style={{ margin: "4px 0 0", fontSize: "12.5px", color: "#64748b" }}>
+                Generate least-privilege API keys (`cos_live_...`) for headless automation, ERP scripts, or custom storefronts.
+              </p>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px", alignItems: "flex-end" }}>
+              <label className="shopifyFieldLabel">
+                Key Name
+                <input
+                  className="shopifyInput"
+                  required
+                  value={newKeyName}
+                  onChange={(e) => setNewKeyName(e.target.value)}
+                  placeholder="e.g. Warehouse ERP Sync, Custom Checkout"
+                />
+              </label>
+              <label className="shopifyFieldLabel">
+                Store Scope
+                <select
+                  className="shopifySelect"
+                  value={newKeyStoreId}
+                  onChange={(e) => setNewKeyStoreId(e.target.value)}
+                >
+                  <option value="">All Accessible Stores</option>
+                  {(tenant?.stores || []).map((st) => (
+                    <option key={st.id} value={st.id}>{st.name} ({st.currencyCode})</option>
+                  ))}
+                </select>
+              </label>
+              <div>
+                <button type="submit" className="shopifyBtnPrimary" disabled={creatingKey}>
+                  <KeyRound size={14} /> {creatingKey ? "Generating..." : "Generate API Key"}
+                </button>
+              </div>
+            </div>
+
+            {allPermissions.length > 0 && (
+              <div>
+                <div style={{ fontSize: "12.5px", fontWeight: 600, marginBottom: "8px", color: "#334155" }}>
+                  Granted Scopes
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "8px" }}>
+                  {allPermissions.map((perm) => (
+                    <label key={perm} style={{ fontSize: "12px", display: "flex", alignItems: "center", gap: "6px" }}>
+                      <input
+                        type="checkbox"
+                        checked={newKeyScopes.includes(perm)}
+                        onChange={(e) =>
+                          setNewKeyScopes((prev) => (e.target.checked ? [...prev, perm] : prev.filter((p) => p !== perm)))
+                        }
+                      />
+                      <code>{perm}</code>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {createdKeySecret && (
+              <div style={{ background: "#f0fdf4", border: "1px solid #86efac", padding: "12px 14px", borderRadius: "8px" }}>
+                <div style={{ fontWeight: 700, fontSize: "12.5px", color: "#166534", marginBottom: "6px" }}>
+                  One-Time Secret API Key (save now — never displayed again):
+                </div>
+                <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                  <input readOnly value={createdKeySecret} className="shopifyInput" style={{ fontFamily: "monospace", fontSize: "12.5px" }} />
+                  <button
+                    type="button"
+                    className="shopifyRowBtn"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(createdKeySecret);
+                      setKeyCopied(true);
+                      setTimeout(() => setKeyCopied(false), 2000);
+                    }}
+                  >
+                    {keyCopied ? <Check size={14} /> : <Copy size={14} />} {keyCopied ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
+
+          <section className="adminCard" style={{ padding: "20px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+              <h3 style={{ margin: 0, fontSize: "16px" }}>Active API Keys</h3>
+              <button type="button" className="shopifyRowBtn" onClick={loadApiKeys} disabled={apiKeysLoading}>
+                <RefreshCw size={13} /> Refresh
+              </button>
+            </div>
+            <div className="adminTableWrap">
+              <table className="adminTable">
+                <thead>
+                  <tr><th>Name</th><th>Prefix</th><th>Store Scope</th><th>Scopes</th><th>Created</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  {apiKeys.map((k) => {
+                    const stName = k.storeId
+                      ? (tenant?.stores || []).find((s) => s.id === k.storeId)?.name || k.storeId
+                      : "All Stores";
+                    return (
+                      <tr key={k.id}>
+                        <td><b>{k.name}</b></td>
+                        <td><code>{k.keyPrefix}...</code></td>
+                        <td>{stName}</td>
+                        <td>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+                            {(k.scopes || []).slice(0, 5).map((s) => (
+                              <span key={s} style={{ fontSize: "11px", padding: "2px 6px", background: "#f1f5f9", borderRadius: "4px" }}>{s}</span>
+                            ))}
+                            {(k.scopes || []).length > 5 && (
+                              <span style={{ fontSize: "11px", color: "#64748b" }}>+{k.scopes.length - 5} more</span>
+                            )}
+                          </div>
+                        </td>
+                        <td style={{ fontSize: "12px" }}>{new Date(k.createdAt).toLocaleDateString()}</td>
+                        <td>
+                          <button type="button" className="shopifyRowBtn danger" onClick={() => handleRevokeApiKey(k)}>
+                            <Trash2 size={12} /> Revoke
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!apiKeys.length && (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: "center", padding: "24px", color: "#64748b" }}>
+                        {apiKeysLoading ? "Loading API keys..." : "No active API keys created yet."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* 9. IMMUTABLE AUDIT LOGS VIEWER */}
       {activeTab === "audit" && (
         <section className="adminCard" style={{ padding: "20px", display: "grid", gap: "14px" }}>
           <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "10px" }}>

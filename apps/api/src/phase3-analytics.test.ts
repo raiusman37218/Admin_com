@@ -46,7 +46,7 @@ test("Phase 3 routes registered for 11-Report Analytics, Financial Completeness,
   assert.deepEqual(findRoute("POST", "/api/v1/finance/tax-rates")?.perms, ["finance:write"]);
   assert.deepEqual(findRoute("DELETE", "/api/v1/finance/tax-rates/:id")?.perms, ["finance:write"]);
   assert.deepEqual(findRoute("POST", "/api/v1/finance/fx-rates")?.perms, ["finance:write"]);
-  assert.deepEqual(findRoute("POST", "/api/v1/finance/reconcile-batch/:batchId")?.perms, ["finance:write"]);
+  assert.deepEqual(findRoute("POST", "/api/v1/finance/reconcile-batch/:batchId")?.perms, ["finance:reconcile"]);
 
   // Real-Time Notifications Center
   assert.deepEqual(findRoute("GET", "/api/v1/notifications")?.perms, ["dashboard:read"]);

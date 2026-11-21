@@ -11,7 +11,7 @@ import {
   Post,
   Query,
 } from "@nestjs/common";
-import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   hasPermission,
@@ -1368,6 +1368,36 @@ export class WorkspacesController {
     const pageSize = Math.min(100, Math.max(1, Number.parseInt(pageSizeQ || "30", 10) || 30));
 
     return this.dbService.withPlatformScope(async (tx) => {
+      const eType = String(entityTypeQ || "").trim().toLowerCase();
+      const actFilter = String(actionQ || "").trim().toLowerCase();
+      const q = String(searchQ || "").trim().toLowerCase();
+      const qPattern = q ? `%${q}%` : "";
+
+      const storeCond = tenant.allowedStoreIds
+        ? tenant.allowedStoreIds.length > 0
+          ? or(inArray(auditLogs.storeId, tenant.allowedStoreIds), isNull(auditLogs.storeId))
+          : isNull(auditLogs.storeId)
+        : undefined;
+
+      const conditions = [
+        eq(auditLogs.workspaceId, tenant.workspaceId),
+        storeCond,
+        ...(eType && eType !== "all" ? [ilike(auditLogs.entityType, eType)] : []),
+        ...(actFilter ? [ilike(auditLogs.action, `%${actFilter}%`)] : []),
+        ...(q
+          ? [
+              sql`(
+                ${auditLogs.action} ILIKE ${qPattern}
+                OR ${auditLogs.entityType} ILIKE ${qPattern}
+                OR ${auditLogs.entityId} ILIKE ${qPattern}
+                OR COALESCE(${users.name}, '') ILIKE ${qPattern}
+                OR COALESCE(${users.email}, '') ILIKE ${qPattern}
+                OR COALESCE(${auditLogs.note}, '') ILIKE ${qPattern}
+              )`,
+            ]
+          : []),
+      ];
+
       const rows = await tx
         .select({
           log: auditLogs,
@@ -1376,33 +1406,13 @@ export class WorkspacesController {
         })
         .from(auditLogs)
         .leftJoin(users, eq(auditLogs.actorId, users.id))
-        .where(eq(auditLogs.workspaceId, tenant.workspaceId))
+        .where(and(...conditions))
         .orderBy(desc(auditLogs.createdAt))
         .limit(400);
 
-      const eType = String(entityTypeQ || "").trim().toLowerCase();
-      const actFilter = String(actionQ || "").trim().toLowerCase();
-      const q = String(searchQ || "").trim().toLowerCase();
-
-      const filtered = rows.filter((r) => {
-        if (tenant.allowedStoreIds && r.log.storeId && !tenant.allowedStoreIds.includes(r.log.storeId)) {
-          return false;
-        }
-        if (eType && eType !== "all" && r.log.entityType.toLowerCase() !== eType) return false;
-        if (actFilter && !r.log.action.toLowerCase().includes(actFilter)) return false;
-        if (q) {
-          const hay = [r.log.action, r.log.entityType, r.log.entityId, r.actorName, r.actorEmail, r.log.note]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-
-      const total = filtered.length;
+      const total = rows.length;
       const offset = (page - 1) * pageSize;
-      const pageRows = filtered.slice(offset, offset + pageSize).map((r) => ({
+      const pageRows = rows.slice(offset, offset + pageSize).map((r) => ({
         ...r.log,
         actorName: r.actorName || "System",
         actorEmail: r.actorEmail || "",

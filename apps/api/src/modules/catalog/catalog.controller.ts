@@ -1070,6 +1070,20 @@ export class CatalogController {
           const factor = 1 + Number(body.percent) / 100;
           const nextPrice = Math.max(0, Math.round(p.basePriceMinor * factor));
           await tx.update(products).set({ basePriceMinor: nextPrice, updatedAt: new Date() }).where(eq(products.id, p.id));
+          const prodVars = await tx
+            .select({ id: productVariants.id, priceMinor: productVariants.priceMinor })
+            .from(productVariants)
+            .where(and(eq(productVariants.productId, p.id), eq(productVariants.workspaceId, tenant.workspaceId)));
+          for (const pv of prodVars) {
+            const nextVarPrice = Math.max(
+              0,
+              Math.round((pv.priceMinor > 0 ? pv.priceMinor : p.basePriceMinor) * factor),
+            );
+            await tx
+              .update(productVariants)
+              .set({ priceMinor: nextVarPrice })
+              .where(eq(productVariants.id, pv.id));
+          }
           updatedCount++;
         }
       }
@@ -1198,6 +1212,47 @@ export class CatalogController {
             })
             .where(eq(productVariants.id, existingVar.id));
 
+          if (rawStock.trim() !== "") {
+            const locked = await tx.execute(
+              sql`SELECT id, on_hand FROM inventory_levels WHERE variant_id = ${existingVar.id} AND location_id = ${loc.id} FOR UPDATE`,
+            );
+            const lv = locked[0] as { id: string; on_hand: number } | undefined;
+            const before = Number(lv?.on_hand ?? 0);
+            if (lv) {
+              await tx
+                .update(inventoryLevels)
+                .set({ onHand: stockNum, updatedAt: new Date() })
+                .where(eq(inventoryLevels.id, lv.id));
+            } else {
+              await tx.insert(inventoryLevels).values({
+                workspaceId: tenant.workspaceId,
+                storeId: store.id,
+                variantId: existingVar.id,
+                locationId: loc.id,
+                onHand: stockNum,
+                reserved: 0,
+                incoming: 0,
+                damaged: 0,
+                lowStockThreshold: 5,
+              });
+            }
+            if (stockNum !== before) {
+              await tx.insert(inventoryMovements).values({
+                workspaceId: tenant.workspaceId,
+                storeId: store.id,
+                productId: existingVar.productId,
+                variantId: existingVar.id,
+                locationId: loc.id,
+                quantityChange: stockNum - before,
+                stockBefore: before,
+                stockAfter: stockNum,
+                reason: "CSV import stock update",
+                referenceType: "manual",
+                actorId: tenant.userId,
+              });
+            }
+          }
+
           updatedCount++;
         } else {
           const [prod] = await tx
@@ -1246,6 +1301,21 @@ export class CatalogController {
             damaged: 0,
             lowStockThreshold: 5,
           });
+          if (stockNum > 0) {
+            await tx.insert(inventoryMovements).values({
+              workspaceId: tenant.workspaceId,
+              storeId: store.id,
+              productId: prod.id,
+              variantId: newVar.id,
+              locationId: loc.id,
+              quantityChange: stockNum,
+              stockBefore: 0,
+              stockAfter: stockNum,
+              reason: "CSV import initial stock",
+              referenceType: "manual",
+              actorId: tenant.userId,
+            });
+          }
           varBySku.set(sku.toLowerCase(), newVar);
           createdCount++;
         }

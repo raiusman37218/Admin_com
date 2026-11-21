@@ -25,6 +25,7 @@ import {
 import { CurrentTenant, TenantContext } from "../../common/decorators/current-tenant.decorator";
 import { RequirePermissions } from "../../common/decorators/permissions.decorator";
 import { buildStoreScopeCondition } from "../../common/tenant-scope";
+import { isRefundCompletedStatus } from "../orders/orders.controller";
 
 interface PeriodWindow {
   label: string;
@@ -190,7 +191,7 @@ export class AnalyticsController {
       const cancelledPeriod = periodOrders.filter((o) => isCancelledOrderStatus(o.orderStatus));
 
       const refundTotalMinor = returnRows
-        .filter((r) => r.returnStatus === "Refund processed" && inWindow(r.updatedAt))
+        .filter((r) => isRefundCompletedStatus(r.returnStatus) && inWindow(r.updatedAt))
         .reduce((s, r) => s + r.refundAmountMinor, 0);
 
       const netRevenueMinor = Math.max(0, deliveredSalesMinor - refundTotalMinor);

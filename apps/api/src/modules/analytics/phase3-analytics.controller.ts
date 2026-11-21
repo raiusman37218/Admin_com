@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   ForbiddenException,
@@ -13,7 +14,7 @@ import {
   Post,
   Query,
 } from "@nestjs/common";
-import { and, asc, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   fromMinorUnits,
@@ -63,6 +64,7 @@ import {
   refunds,
   sessions,
   settlementBatches,
+  settlementBatchItems,
   stores,
   supplierBills,
   taxRates,
@@ -823,9 +825,8 @@ export class Phase3AnalyticsAndFinanceController {
       let totalCourierFees = 0;
       let totalTaxEstimated = 0;
 
-      const orderProfitability = periodOrders
+      const allOrderProfitability = periodOrders
         .filter((o) => !isCancelledOrderStatus(o.orderStatus))
-        .slice(0, 120)
         .map((o) => {
           const rev = toBase(o.totalMinor, o.currencyCode);
           const disc = toBase(o.discountMinor, o.currencyCode);
@@ -875,11 +876,15 @@ export class Phase3AnalyticsAndFinanceController {
           };
         });
 
+      const orderProfitability = allOrderProfitability.slice(0, 120);
+
       const periodOpEx = txRows
         .filter(
           (t) =>
             t.cashDirection === "out" &&
             t.entryType !== "internal_transfer" &&
+            t.entryType !== "transfer_out" &&
+            t.entryType !== "transfer_in" &&
             t.entryType !== "customer_refund" &&
             inWin(new Date(`${t.occurredOn}T12:00:00Z`)),
         )
@@ -1131,7 +1136,21 @@ export class Phase3AnalyticsAndFinanceController {
         })
         .returning();
 
-      const nextStatus = amountMinor >= order.totalMinor ? "Paid" : "Partially Paid";
+      const allPayments = await tx
+        .select({ amountMinor: payments.amountMinor })
+        .from(payments)
+        .where(
+          and(
+            eq(payments.orderId, order.id),
+            eq(payments.workspaceId, tenant.workspaceId),
+            eq(payments.status, "captured"),
+          ),
+        );
+      const totalCapturedPaymentsMinor = allPayments.reduce((s, p) => s + Number(p.amountMinor || 0), 0);
+      const verifiedAdvanceMinor = order.advanceVerifiedAt ? Number(order.advancePaidMinor || 0) : 0;
+      const cumulativePaidMinor = totalCapturedPaymentsMinor + verifiedAdvanceMinor;
+
+      const nextStatus = cumulativePaidMinor >= order.totalMinor ? "Paid" : "Partially Paid";
       await tx
         .update(orders)
         .set({ paymentStatus: nextStatus, updatedAt: new Date() })
@@ -1263,7 +1282,7 @@ export class Phase3AnalyticsAndFinanceController {
   }
 
   @Post("finance/reconcile-batch/:batchId")
-  @RequirePermissions("finance:write")
+  @RequirePermissions("finance:reconcile")
   async reconcileSettlementBatch(
     @CurrentTenant() tenant: TenantContext,
     @Param("batchId") batchId: string,
@@ -1276,20 +1295,45 @@ export class Phase3AnalyticsAndFinanceController {
     const input = parsed.data;
 
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      await tx.execute(
+        sql`SELECT id, status FROM settlement_batches WHERE id = ${batchId} AND workspace_id = ${tenant.workspaceId} FOR UPDATE`,
+      );
       const [batch] = await tx
         .select()
         .from(settlementBatches)
         .where(and(eq(settlementBatches.id, batchId), eq(settlementBatches.workspaceId, tenant.workspaceId)))
         .limit(1);
       if (!batch) throw new NotFoundException("Settlement batch not found.");
+      if (batch.status === "reconciled" || batch.status === "voided") {
+        throw new ConflictException(`Settlement batch "${batch.batchNumber}" has already been ${batch.status}.`);
+      }
 
       const cur = batch.currencyCode || tenant.storeCurrency || "USD";
       const receivedMinor =
         input.receivedAmount !== undefined ? toMinorUnits(input.receivedAmount, cur) : batch.expectedBankMinor;
 
+      const matchingSettlements = await tx
+        .select()
+        .from(courierSettlements)
+        .where(
+          and(
+            eq(courierSettlements.workspaceId, tenant.workspaceId),
+            or(
+              eq(courierSettlements.cprNumber1, batch.batchNumber),
+              eq(courierSettlements.cprNumber2, batch.batchNumber),
+            ),
+          ),
+        );
+      const expectedGrossMinor =
+        matchingSettlements.reduce((s, p) => s + p.invoicePaymentMinor, 0) || batch.expectedGrossMinor;
+      const expectedBankMinor =
+        matchingSettlements.reduce((s, p) => s + p.expectedNetMinor, 0) || batch.expectedBankMinor;
+
       const [updated] = await tx
         .update(settlementBatches)
         .set({
+          expectedGrossMinor,
+          expectedBankMinor,
           bankReceivedMinor: receivedMinor,
           bankReceivedDate: new Date().toISOString().slice(0, 10),
           status: "reconciled",
@@ -1298,6 +1342,39 @@ export class Phase3AnalyticsAndFinanceController {
         })
         .where(eq(settlementBatches.id, batch.id))
         .returning();
+
+      if (matchingSettlements.length > 0) {
+        await tx
+          .delete(settlementBatchItems)
+          .where(
+            and(
+              eq(settlementBatchItems.workspaceId, tenant.workspaceId),
+              eq(settlementBatchItems.batchId, batch.id),
+            ),
+          );
+        await tx.insert(settlementBatchItems).values(
+          matchingSettlements.map((s) => ({
+            workspaceId: tenant.workspaceId,
+            batchId: batch.id,
+            settlementId: s.id,
+            expectedNetMinor: s.expectedNetMinor,
+            allocatedReceivedMinor: s.expectedNetMinor,
+            carriedForwardMinor: 0,
+          })),
+        );
+        await tx
+          .update(courierSettlements)
+          .set({ paymentStatus: "reconciled", courierSettled: true, updatedAt: new Date() })
+          .where(
+            and(
+              eq(courierSettlements.workspaceId, tenant.workspaceId),
+              inArray(
+                courierSettlements.id,
+                matchingSettlements.map((s) => s.id),
+              ),
+            ),
+          );
+      }
 
       const [acc] = input.accountId
         ? await tx

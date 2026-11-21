@@ -11,7 +11,7 @@ import {
   Put,
   Query,
 } from "@nestjs/common";
-import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
 import { fromMinorUnits, toMinorUnits } from "@commerce-os/shared";
 import { DatabaseService } from "../../db";
 import {
@@ -79,7 +79,18 @@ export class InventoryController {
       const levelScope = buildStoreScopeCondition(inventoryLevels.workspaceId, inventoryLevels.storeId, tenant);
 
       const [recentOrders, prodRows, variants, levels] = await Promise.all([
-        tx.select({ id: orders.id }).from(orders).where(and(orderScope, gte(orders.createdAt, thirtyDaysAgo))),
+        tx
+          .select({ id: orders.id })
+          .from(orders)
+          .where(
+            and(
+              orderScope,
+              gte(orders.createdAt, thirtyDaysAgo),
+              isNull(orders.archivedAt),
+              ne(orders.orderStatus, "cancelled"),
+              ne(orders.orderStatus, "draft"),
+            ),
+          ),
         tx.select().from(products).where(prodScope),
         tx.select().from(productVariants).where(varScope),
         tx.select().from(inventoryLevels).where(levelScope),
@@ -389,7 +400,7 @@ export class InventoryController {
         return { success: true, voided: true, batches };
       }
 
-      // Action: append additional cost entry to an existing batch (BUG-07 fix)
+      // Action: append additional cost entry to an existing batch (BUG-07 & BIZ-16 fix)
       if (body.action === "add_cost") {
         if (!body.batchId) throw new BadRequestException("batchId is required to add batch cost.");
         const [batch] = await tx
@@ -399,6 +410,9 @@ export class InventoryController {
           .limit(1);
         if (!batch) throw new BadRequestException("Production batch not found.");
         assertStoreAllowed(tenant, batch.storeId);
+        if (batch.status === "cancelled") {
+          throw new BadRequestException("Cannot add cost to a voided production batch.");
+        }
 
         const ce = body.costEntry || {};
         const amountMajor = Number(ce.amount ?? ce.amountPkr ?? 0);
@@ -422,6 +436,35 @@ export class InventoryController {
             updatedAt: new Date(),
           })
           .where(eq(productionBatches.id, batch.id));
+
+        const bItems = await tx
+          .select()
+          .from(productionBatchItems)
+          .where(eq(productionBatchItems.batchId, batch.id));
+        const totalUnits = Math.max(1, batch.totalUnits || bItems.reduce((s, i) => s + i.quantity, 0));
+        const perUnitDeltaMinor = Math.round(deltaMinor / totalUnits);
+
+        if (perUnitDeltaMinor > 0) {
+          for (const bi of bItems) {
+            const nextUnitCostMinor = bi.unitCostMinor + perUnitDeltaMinor;
+            await tx
+              .update(productionBatchItems)
+              .set({ unitCostMinor: nextUnitCostMinor })
+              .where(eq(productionBatchItems.id, bi.id));
+            if (bi.productId) {
+              await tx
+                .update(products)
+                .set({ costTotalMinor: nextUnitCostMinor, updatedAt: new Date() })
+                .where(and(eq(products.id, bi.productId), eq(products.workspaceId, tenant.workspaceId)));
+            }
+            if (bi.variantId) {
+              await tx
+                .update(productVariants)
+                .set({ costMinor: nextUnitCostMinor })
+                .where(and(eq(productVariants.id, bi.variantId), eq(productVariants.workspaceId, tenant.workspaceId)));
+            }
+          }
+        }
 
         const batches = await this.fetchBatches(tx, tenant);
         return { success: true, batches };
@@ -695,8 +738,19 @@ export class InventoryController {
     const limit = Math.min(300, Math.max(10, Number.parseInt(limitQ || "100", 10) || 100));
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       const scope = buildStoreScopeCondition(inventoryMovements.workspaceId, inventoryMovements.storeId, tenant);
+      const conditions = [
+        scope,
+        ...(locationIdQ && locationIdQ !== "all" ? [eq(inventoryMovements.locationId, locationIdQ)] : []),
+        ...(refTypeQ && refTypeQ !== "all" ? [eq(inventoryMovements.referenceType, refTypeQ)] : []),
+      ];
+
       const [rows, locs, vars, prods] = await Promise.all([
-        tx.select().from(inventoryMovements).where(scope).orderBy(desc(inventoryMovements.createdAt)).limit(limit),
+        tx
+          .select()
+          .from(inventoryMovements)
+          .where(and(...conditions))
+          .orderBy(desc(inventoryMovements.createdAt))
+          .limit(limit),
         tx.select().from(inventoryLocations).where(eq(inventoryLocations.workspaceId, tenant.workspaceId)),
         tx.select().from(productVariants).where(eq(productVariants.workspaceId, tenant.workspaceId)),
         tx.select().from(products).where(eq(products.workspaceId, tenant.workspaceId)),
@@ -706,15 +760,9 @@ export class InventoryController {
       const varById = new Map(vars.map((v) => [v.id, v]));
       const prodById = new Map(prods.map((p) => [p.id, p]));
 
-      const filtered = rows.filter((m) => {
-        if (locationIdQ && locationIdQ !== "all" && m.locationId !== locationIdQ) return false;
-        if (refTypeQ && refTypeQ !== "all" && m.referenceType !== refTypeQ) return false;
-        return true;
-      });
-
       return {
         success: true,
-        movements: filtered.map((m) => ({
+        movements: rows.map((m) => ({
           ...m,
           locationName: m.locationId ? locById.get(m.locationId)?.name || "Warehouse" : "—",
           sku: m.variantId ? varById.get(m.variantId)?.sku || "" : "",
@@ -948,6 +996,9 @@ export class InventoryController {
     }
 
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      await tx.execute(
+        sql`SELECT id, status FROM stock_transfers WHERE id = ${transferId} AND workspace_id = ${tenant.workspaceId} FOR UPDATE`,
+      );
       const [tr] = await tx
         .select()
         .from(stockTransfers)
@@ -1229,6 +1280,9 @@ export class InventoryController {
     @Body() body?: { items?: Array<{ itemId?: string; variantId?: string; receiveQuantity: number }> },
   ) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      await tx.execute(
+        sql`SELECT id, status FROM purchase_orders WHERE id = ${poId} AND workspace_id = ${tenant.workspaceId} FOR UPDATE`,
+      );
       const [po] = await tx
         .select()
         .from(purchaseOrders)
@@ -1339,6 +1393,9 @@ export class InventoryController {
   @RequirePermissions("inventory:adjust")
   async cancelPurchaseOrder(@CurrentTenant() tenant: TenantContext, @Param("id") poId: string) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      await tx.execute(
+        sql`SELECT id, status FROM purchase_orders WHERE id = ${poId} AND workspace_id = ${tenant.workspaceId} FOR UPDATE`,
+      );
       const [po] = await tx
         .select()
         .from(purchaseOrders)

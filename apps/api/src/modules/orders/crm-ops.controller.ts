@@ -13,7 +13,13 @@ import {
 } from "@nestjs/common";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { fromMinorUnits, toMinorUnits } from "@commerce-os/shared";
+import {
+  fromMinorUnits,
+  isCancelledOrderStatus,
+  isDeliveredOrderStatus,
+  isReturnedOrderStatus,
+  toMinorUnits,
+} from "@commerce-os/shared";
 import { AuditService } from "../../common/audit.service";
 import { CryptoService } from "../../common/crypto.service";
 import { CurrentTenant, TenantContext } from "../../common/decorators/current-tenant.decorator";
@@ -201,17 +207,26 @@ export function computeCustomerMetrics(
   cust: typeof customers.$inferSelect,
   matchedOrders: (typeof orders.$inferSelect)[],
   currencyCode: string,
+  thresholds?: { vipOrdersCount?: number; vipLtvMinor?: number; highValueLtvMinor?: number },
 ) {
   const nonDraftOrders = matchedOrders.filter((o) => o.orderStatus !== "draft");
-  const validOrders = nonDraftOrders.filter((o) => o.orderStatus !== "cancelled");
-  const deliveredOrders = nonDraftOrders.filter((o) => o.orderStatus === "delivered");
-  const rtoOrReturned = nonDraftOrders.filter((o) => o.orderStatus === "rto" || o.orderStatus === "returned");
-  const cancelledOrders = nonDraftOrders.filter((o) => o.orderStatus === "cancelled");
+  const validOrders = nonDraftOrders.filter((o) => !isCancelledOrderStatus(o.orderStatus));
+  const deliveredOrders = nonDraftOrders.filter((o) =>
+    isDeliveredOrderStatus(o.orderStatus, o.courierNormalizedStatus),
+  );
+  const rtoOrReturned = nonDraftOrders.filter((o) =>
+    isReturnedOrderStatus(o.orderStatus, o.courierNormalizedStatus),
+  );
+  const cancelledOrders = nonDraftOrders.filter((o) => isCancelledOrderStatus(o.orderStatus));
 
   const codOrders = nonDraftOrders.filter((o) => isCodOrderRow(o));
-  const codDelivered = codOrders.filter((o) => o.orderStatus === "delivered").length;
+  const codDelivered = codOrders.filter((o) =>
+    isDeliveredOrderStatus(o.orderStatus, o.courierNormalizedStatus),
+  ).length;
   const codFailed = codOrders.filter(
-    (o) => o.orderStatus === "rto" || o.orderStatus === "returned" || o.orderStatus === "cancelled",
+    (o) =>
+      isReturnedOrderStatus(o.orderStatus, o.courierNormalizedStatus) ||
+      isCancelledOrderStatus(o.orderStatus),
   ).length;
   const codDecided = codDelivered + codFailed;
   const codReliabilityPct = codDecided === 0 ? 100 : Math.round((codDelivered / codDecided) * 100);
@@ -236,13 +251,18 @@ export function computeCustomerMetrics(
     Math.min(20, deliveredOrders.length * 5);
   const computedRiskScore = Math.max(0, Math.min(100, Math.max(Number(cust.riskScore || 0), baseRisk)));
 
-  const vipMinorThreshold = currencyCode === "PKR" ? toMinorUnits(25000, currencyCode) : toMinorUnits(300, currencyCode);
-  const highValueThreshold = currencyCode === "PKR" ? toMinorUnits(50000, currencyCode) : toMinorUnits(600, currencyCode);
+  const vipOrdersThreshold = thresholds?.vipOrdersCount ?? 3;
+  const vipMinorThreshold =
+    thresholds?.vipLtvMinor ??
+    (currencyCode === "PKR" ? toMinorUnits(25000, currencyCode) : toMinorUnits(300, currencyCode));
+  const highValueThreshold =
+    thresholds?.highValueLtvMinor ??
+    (currencyCode === "PKR" ? toMinorUnits(50000, currencyCode) : toMinorUnits(600, currencyCode));
 
   const segments: string[] = [];
   if (cust.segmentOverride) segments.push(cust.segmentOverride);
   if (cust.isBlocked) segments.push("Blocked");
-  if (ordersCount >= 3 || ltvMinor >= vipMinorThreshold) segments.push("VIP");
+  if (ordersCount >= vipOrdersThreshold || ltvMinor >= vipMinorThreshold) segments.push("VIP");
   if (ltvMinor >= highValueThreshold) segments.push("High Value");
   if (ordersCount >= 2) segments.push("Returning");
   else segments.push("New");
@@ -1257,44 +1277,109 @@ export class CrmAndOpsController {
       }
 
       if (input.action === "confirm") {
+        const wasDraft = order.orderStatus === "draft";
         const nextOrderStatus =
-          order.orderStatus === "draft" || order.orderStatus === "pending_confirmation"
+          wasDraft || order.orderStatus === "pending_confirmation"
             ? "confirmed"
             : order.orderStatus;
+
+        if (wasDraft) {
+          const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+          const loc = await this.resolveDefaultLocation(tx, tenant.workspaceId, order.storeId);
+          const unreserved = items
+            .filter((it) => it.variantId && it.qtyReserved + it.qtyFulfilled < it.quantity)
+            .sort((a, b) => String(a.variantId).localeCompare(String(b.variantId)));
+
+          for (const it of unreserved) {
+            const needed = it.quantity - it.qtyReserved - it.qtyFulfilled;
+            if (needed <= 0) continue;
+            const locked = await tx.execute(
+              sql`SELECT id, on_hand, reserved FROM inventory_levels WHERE variant_id = ${it.variantId} AND location_id = ${loc.id} FOR UPDATE`,
+            );
+            const lv = locked[0] as { id: string; on_hand: number; reserved: number } | undefined;
+            if (lv) {
+              const onHand = Number(lv.on_hand);
+              const currentReserved = Number(lv.reserved);
+              const avail = onHand - currentReserved;
+              if (avail < needed) {
+                throw new ConflictException(
+                  `Insufficient stock for "${it.title}": requested ${needed}, available ${Math.max(0, avail)}.`,
+                );
+              }
+              const nextReserved = currentReserved + needed;
+              await tx
+                .update(inventoryLevels)
+                .set({ reserved: nextReserved, updatedAt: new Date() })
+                .where(eq(inventoryLevels.id, lv.id));
+              await tx.insert(inventoryMovements).values({
+                workspaceId: tenant.workspaceId,
+                storeId: order.storeId,
+                productId: it.productId,
+                variantId: it.variantId,
+                locationId: loc.id,
+                quantityChange: -needed,
+                stockBefore: Math.max(0, avail),
+                stockAfter: Math.max(0, onHand - nextReserved),
+                reason: `Reserved for COD Confirmed Order ${order.orderNumber}`,
+                referenceType: "order_reservation",
+                referenceId: order.id,
+                actorId: tenant.userId,
+              });
+              await tx
+                .update(orderItems)
+                .set({ qtyReserved: it.qtyReserved + needed })
+                .where(eq(orderItems.id, it.id));
+            }
+          }
+        }
+
         await tx
           .update(orders)
           .set({
+            version: order.version + 1,
             codConfirmationStatus: "confirmed",
             orderStatus: nextOrderStatus,
             updatedAt: new Date(),
           })
           .where(eq(orders.id, order.id));
       } else if (input.action === "reject_cancel") {
+        if (isDeliveredOrderStatus(order.orderStatus, order.courierNormalizedStatus)) {
+          throw new BadRequestException("Delivered orders cannot be cancelled via COD rejection.");
+        }
         const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
         const loc = await this.resolveDefaultLocation(tx, tenant.workspaceId, order.storeId);
-        for (const it of items) {
-          if (it.variantId && it.qtyReserved > 0) {
+        const sortedItems = [...items].sort((a, b) =>
+          String(a.variantId || "").localeCompare(String(b.variantId || "")),
+        );
+        for (const it of sortedItems) {
+          if (it.variantId && (it.qtyReserved > 0 || it.qtyFulfilled > it.qtyReturned)) {
             const locked = await tx.execute(
               sql`SELECT id, on_hand, reserved FROM inventory_levels WHERE variant_id = ${it.variantId} AND location_id = ${loc.id} FOR UPDATE`,
             );
             const lv = locked[0] as { id: string; on_hand: number; reserved: number } | undefined;
             if (lv) {
-              const releaseQty = Math.min(Number(lv.reserved), it.qtyReserved);
-              const nextReserved = Math.max(0, Number(lv.reserved) - releaseQty);
+              const beforeOnHand = Number(lv.on_hand);
+              const beforeReserved = Number(lv.reserved);
+              const releaseQty = Math.min(beforeReserved, it.qtyReserved);
+              const nextReserved = Math.max(0, beforeReserved - releaseQty);
+              const restoreOnHand = Math.max(0, it.qtyFulfilled - it.qtyReturned);
+              const nextOnHand = beforeOnHand + restoreOnHand;
+
               await tx
                 .update(inventoryLevels)
-                .set({ reserved: nextReserved, updatedAt: new Date() })
+                .set({ onHand: nextOnHand, reserved: nextReserved, updatedAt: new Date() })
                 .where(eq(inventoryLevels.id, lv.id));
-              if (releaseQty > 0) {
+              const totalRestored = releaseQty + restoreOnHand;
+              if (totalRestored > 0) {
                 await tx.insert(inventoryMovements).values({
                   workspaceId: tenant.workspaceId,
                   storeId: order.storeId,
                   productId: it.productId,
                   variantId: it.variantId,
                   locationId: loc.id,
-                  quantityChange: releaseQty,
-                  stockBefore: Math.max(0, Number(lv.on_hand) - Number(lv.reserved)),
-                  stockAfter: Math.max(0, Number(lv.on_hand) - nextReserved),
+                  quantityChange: totalRestored,
+                  stockBefore: Math.max(0, beforeOnHand - beforeReserved),
+                  stockAfter: Math.max(0, nextOnHand - nextReserved),
                   reason: `COD Rejected: ${order.orderNumber}`,
                   referenceType: "order_release",
                   referenceId: order.id,
@@ -1305,18 +1390,32 @@ export class CrmAndOpsController {
           }
           await tx
             .update(orderItems)
-            .set({ qtyReserved: 0, qtyCancelled: it.quantity })
+            .set({ qtyReserved: 0, qtyFulfilled: it.qtyReturned, qtyCancelled: it.quantity })
             .where(eq(orderItems.id, it.id));
         }
+
+        const now = new Date();
+        await tx
+          .update(financeTransactions)
+          .set({ voided: true, voidedAt: now, voidedBy: tenant.userId, updatedAt: now })
+          .where(
+            and(
+              eq(financeTransactions.workspaceId, tenant.workspaceId),
+              eq(financeTransactions.orderId, order.id),
+              eq(financeTransactions.entryType, "customer_advance"),
+              eq(financeTransactions.voided, false),
+            ),
+          );
 
         await tx
           .update(orders)
           .set({
+            version: order.version + 1,
             codConfirmationStatus: "rejected",
             orderStatus: "cancelled",
-            cancelledAt: new Date(),
+            cancelledAt: now,
             cancelReason: input.reason || input.note || "COD confirmation rejected",
-            updatedAt: new Date(),
+            updatedAt: now,
           })
           .where(eq(orders.id, order.id));
       } else {
@@ -1755,7 +1854,10 @@ export class CrmAndOpsController {
       const decisionMap = new Map(input.items.map((i) => [i.returnItemId, i.qcOutcome]));
       let restockedAny = false;
 
-      for (const rItem of rItems) {
+      const sortedReturnItems = [...rItems].sort((a, b) =>
+        String(a.variantId || "").localeCompare(String(b.variantId || "")),
+      );
+      for (const rItem of sortedReturnItems) {
         const outcome = decisionMap.get(rItem.id);
         if (!outcome) continue;
 
@@ -1890,6 +1992,8 @@ export class CrmAndOpsController {
         .limit(1);
       if (!rma) throw new NotFoundException("Return RMA not found.");
 
+      // Lock order row to serialize concurrent refund requests and prevent over-refunding
+      await tx.execute(sql`SELECT id FROM orders WHERE id = ${rma.orderId} FOR UPDATE`);
       const [order] = await tx.select().from(orders).where(eq(orders.id, rma.orderId)).limit(1);
       if (!order) throw new NotFoundException("Order not found.");
       assertStoreAllowed(tenant, order.storeId);
@@ -1897,6 +2001,21 @@ export class CrmAndOpsController {
       const cur = order.currencyCode || tenant.storeCurrency || "USD";
       const amountMinor = toMinorUnits(input.amount, cur);
       if (amountMinor <= 0) throw new BadRequestException("Refund amount must be positive.");
+
+      const existingRefundRows = await tx
+        .select({ amountMinor: refunds.amountMinor })
+        .from(refunds)
+        .where(and(eq(refunds.orderId, order.id), eq(refunds.workspaceId, tenant.workspaceId)));
+      const existingOrderRefundsMinor = Math.max(
+        existingRefundRows.reduce((s, r) => s + Number(r.amountMinor || 0), 0),
+        Number(rma.refundAmountMinor || 0),
+      );
+      const orderTotalMinor = Number(order.totalMinor || 0);
+      if (existingOrderRefundsMinor + amountMinor > orderTotalMinor) {
+        throw new BadRequestException(
+          `Refund amount exceeds remaining refundable balance (${cur} ${fromMinorUnits(Math.max(0, orderTotalMinor - existingOrderRefundsMinor), cur)} remaining of ${cur} ${fromMinorUnits(orderTotalMinor, cur)} order total).`,
+        );
+      }
 
       let targetAcc: typeof financeAccounts.$inferSelect | undefined;
       if (input.method !== "store_credit") {
@@ -2099,6 +2218,12 @@ export class CrmAndOpsController {
         if (lv) {
           const onHand = Number(lv.on_hand);
           const reserved = Number(lv.reserved);
+          const available = onHand - reserved;
+          if (available < it.quantity) {
+            throw new ConflictException(
+              `Insufficient stock for exchange item "${it.title}": requested ${it.quantity}, available ${Math.max(0, available)}.`,
+            );
+          }
           const nextReserved = reserved + it.quantity;
           await tx
             .update(inventoryLevels)
@@ -2123,22 +2248,41 @@ export class CrmAndOpsController {
       }
 
       for (const it of exchangeItems) {
+        let unitCostMinor = 0;
+        let resolvedVariantId = it.variantId || null;
+        if (it.productId) {
+          const [prod] = await tx
+            .select()
+            .from(products)
+            .where(and(eq(products.id, it.productId), eq(products.workspaceId, tenant.workspaceId)))
+            .limit(1);
+          if (prod) unitCostMinor = prod.costTotalMinor;
+        }
+        if (resolvedVariantId) {
+          const [v] = await tx
+            .select()
+            .from(productVariants)
+            .where(and(eq(productVariants.id, resolvedVariantId), eq(productVariants.workspaceId, tenant.workspaceId)))
+            .limit(1);
+          if (v && v.costMinor > 0) unitCostMinor = v.costMinor;
+        }
+
         const unitMinor = toMinorUnits(it.unitPrice || 0, cur);
         await tx.insert(orderItems).values({
           workspaceId: tenant.workspaceId,
           orderId: exchangeOrder.id,
           productId: it.productId || null,
-          variantId: it.variantId || null,
+          variantId: resolvedVariantId,
           title: it.title,
           sku: it.sku || "",
           variantLabel: it.variantLabel || "",
           quantity: it.quantity,
-          qtyReserved: it.variantId && reservedVariants.has(String(it.variantId)) ? it.quantity : 0,
+          qtyReserved: resolvedVariantId && reservedVariants.has(String(resolvedVariantId)) ? it.quantity : 0,
           qtyFulfilled: 0,
           qtyReturned: 0,
           qtyCancelled: 0,
           unitPriceMinor: unitMinor,
-          unitCostMinor: 0,
+          unitCostMinor,
           lineTotalMinor: unitMinor * it.quantity,
         });
       }

@@ -12,7 +12,7 @@ import {
   Query,
   Res,
 } from "@nestjs/common";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, isNull, lte, sql } from "drizzle-orm";
 import { FastifyReply } from "fastify";
 import { z } from "zod";
 import {
@@ -57,19 +57,35 @@ import { RedisService } from "../../common/redis.service";
 import { CurrentTenant, TenantContext } from "../../common/decorators/current-tenant.decorator";
 import { RequirePermissions } from "../../common/decorators/permissions.decorator";
 import { assertStoreAllowed, buildStoreScopeCondition } from "../../common/tenant-scope";
+import { computeCustomerMetrics, orderBelongsToCustomer } from "./crm-ops.controller";
 
-const RETURN_TRANSITIONS: Record<string, string[]> = {
-  "No return": ["No return", "Return requested", "Exchange requested", "Refund requested"],
-  "Return requested": ["Return requested", "Return approved", "Closed"],
-  "Return approved": ["Return approved", "Return received", "Closed"],
-  "Return received": ["Return received", "Exchange requested", "Refund requested", "Closed"],
-  "Exchange requested": ["Exchange requested", "Exchange approved", "Closed"],
-  "Exchange approved": ["Exchange approved", "Closed"],
-  "Refund requested": ["Refund requested", "Refund approved", "Closed"],
-  "Refund approved": ["Refund approved", "Refund processed", "Closed"],
-  "Refund processed": ["Refund processed", "Closed"],
+export const RETURN_TRANSITIONS: Record<string, string[]> = {
+  "No return": ["No return", "Return requested", "Requested", "Exchange requested", "Refund requested"],
+  "Return requested": ["Return requested", "Requested", "Return approved", "Return received", "Inspected", "Restocked & Inspected", "Refunded", "Exchange Created", "Closed"],
+  Requested: ["Requested", "Return requested", "Return approved", "Return received", "Inspected", "Restocked & Inspected", "Refund requested", "Refund approved", "Refund processed", "Refunded", "Exchange requested", "Exchange approved", "Exchange Created", "Closed"],
+  "Return approved": ["Return approved", "Return received", "Inspected", "Restocked & Inspected", "Closed"],
+  "Return received": ["Return received", "Inspected", "Restocked & Inspected", "Exchange requested", "Exchange Created", "Refund requested", "Refund processed", "Refunded", "Closed"],
+  Inspected: ["Inspected", "Restocked & Inspected", "Refund requested", "Refund approved", "Refund processed", "Refunded", "Exchange requested", "Exchange approved", "Exchange Created", "Closed"],
+  "Restocked & Inspected": ["Restocked & Inspected", "Inspected", "Refund requested", "Refund approved", "Refund processed", "Refunded", "Exchange requested", "Exchange approved", "Exchange Created", "Closed"],
+  "Exchange requested": ["Exchange requested", "Exchange approved", "Exchange Created", "Closed"],
+  "Exchange approved": ["Exchange approved", "Exchange Created", "Closed"],
+  "Exchange Created": ["Exchange Created", "Exchange approved", "Closed"],
+  "Refund requested": ["Refund requested", "Refund approved", "Refund processed", "Refunded", "Closed"],
+  "Refund approved": ["Refund approved", "Refund processed", "Refunded", "Closed"],
+  "Refund processed": ["Refund processed", "Refunded", "Closed"],
+  Refunded: ["Refunded", "Refund processed", "Closed"],
   Closed: ["Closed"],
 };
+
+export function isRefundCompletedStatus(status?: string | null): boolean {
+  const s = String(status || "").trim().toLowerCase();
+  return s === "refund processed" || s === "refunded";
+}
+
+export function isReturnRestockedStatus(status?: string | null): boolean {
+  const s = String(status || "").trim().toLowerCase();
+  return s === "return received" || s === "restocked & inspected";
+}
 
 const OrderItemInputSchema = z.object({
   productId: z.string().uuid().optional().nullable(),
@@ -312,7 +328,8 @@ export class OrdersController {
   }
 
   /**
-   * Releases any active stock reservations on an order (used on cancellation or pre-edit rebalance).
+   * Releases any active stock reservations on an order (used on cancellation or pre-edit rebalance),
+   * restores unreturned fulfilled stock if cancelling an undelivered booked order, and voids unrefunded advances.
    */
   private async releaseOrderReservations(
     tx: TxDb,
@@ -323,35 +340,41 @@ export class OrdersController {
     markCancelled = false,
   ) {
     const loc = await this.resolveDefaultLocation(tx, tenant.workspaceId, order.storeId);
-    const reservedItems = items
-      .filter((it) => it.variantId && it.qtyReserved > 0)
+    const affectedItems = items
+      .filter((it) => it.variantId && (it.qtyReserved > 0 || (markCancelled && it.qtyFulfilled > it.qtyReturned)))
       .sort((a, b) => String(a.variantId).localeCompare(String(b.variantId)));
 
     let releasedCount = 0;
-    for (const it of reservedItems) {
+    for (const it of affectedItems) {
       const locked = await tx.execute(
         sql`SELECT id, on_hand, reserved FROM inventory_levels WHERE variant_id = ${it.variantId} AND location_id = ${loc.id} FOR UPDATE`,
       );
       const lv = locked[0] as { id: string; on_hand: number; reserved: number } | undefined;
       if (lv) {
-        const releaseQty = Math.min(Number(lv.reserved), it.qtyReserved);
-        const nextReserved = Math.max(0, Number(lv.reserved) - releaseQty);
+        const beforeOnHand = Number(lv.on_hand);
+        const beforeReserved = Number(lv.reserved);
+        const releaseQty = Math.min(beforeReserved, it.qtyReserved);
+        const nextReserved = Math.max(0, beforeReserved - releaseQty);
+        const restoreOnHand = markCancelled ? Math.max(0, it.qtyFulfilled - it.qtyReturned) : 0;
+        const nextOnHand = beforeOnHand + restoreOnHand;
+
         await tx
           .update(inventoryLevels)
-          .set({ reserved: nextReserved, updatedAt: new Date() })
+          .set({ onHand: nextOnHand, reserved: nextReserved, updatedAt: new Date() })
           .where(eq(inventoryLevels.id, lv.id));
 
-        if (releaseQty > 0) {
-          releasedCount += releaseQty;
+        const totalRestored = releaseQty + restoreOnHand;
+        if (totalRestored > 0) {
+          releasedCount += totalRestored;
           await tx.insert(inventoryMovements).values({
             workspaceId: tenant.workspaceId,
             storeId: order.storeId,
             productId: it.productId,
             variantId: it.variantId,
             locationId: loc.id,
-            quantityChange: releaseQty,
-            stockBefore: Math.max(0, Number(lv.on_hand) - Number(lv.reserved)),
-            stockAfter: Math.max(0, Number(lv.on_hand) - nextReserved),
+            quantityChange: totalRestored,
+            stockBefore: Math.max(0, beforeOnHand - beforeReserved),
+            stockAfter: Math.max(0, nextOnHand - nextReserved),
             reason,
             referenceType: "order_release",
             referenceId: order.id,
@@ -363,11 +386,86 @@ export class OrdersController {
         .update(orderItems)
         .set({
           qtyReserved: 0,
-          ...(markCancelled ? { qtyCancelled: it.quantity } : {}),
+          ...(markCancelled ? { qtyFulfilled: it.qtyReturned, qtyCancelled: it.quantity } : {}),
         })
         .where(eq(orderItems.id, it.id));
     }
+
+    if (markCancelled) {
+      const now = new Date();
+      await tx
+        .update(financeTransactions)
+        .set({ voided: true, voidedAt: now, voidedBy: tenant.userId, updatedAt: now })
+        .where(
+          and(
+            eq(financeTransactions.workspaceId, tenant.workspaceId),
+            eq(financeTransactions.orderId, order.id),
+            eq(financeTransactions.entryType, "customer_advance"),
+            eq(financeTransactions.voided, false),
+          ),
+        );
+    }
+
     return releasedCount;
+  }
+
+  /**
+   * Atomically reserves stock for any unreserved order line items (used when promoting draft orders
+   * via PATCH /orders/:id, POST /orders/bulk, or CSV import).
+   */
+  private async reserveUnreservedOrderItems(
+    tx: TxDb,
+    tenant: TenantContext,
+    order: typeof orders.$inferSelect,
+    items: (typeof orderItems.$inferSelect)[],
+    allowOverselling = false,
+  ) {
+    const defaultLoc = await this.resolveDefaultLocation(tx, tenant.workspaceId, order.storeId);
+    const unreserved = items
+      .filter((it) => it.variantId && it.qtyReserved + it.qtyFulfilled < it.quantity)
+      .sort((a, b) => String(a.variantId).localeCompare(String(b.variantId)));
+
+    for (const it of unreserved) {
+      const needed = it.quantity - it.qtyReserved - it.qtyFulfilled;
+      if (needed <= 0) continue;
+      const locked = await tx.execute(
+        sql`SELECT id, on_hand, reserved FROM inventory_levels WHERE variant_id = ${it.variantId} AND location_id = ${defaultLoc.id} FOR UPDATE`,
+      );
+      const lv = locked[0] as { id: string; on_hand: number; reserved: number } | undefined;
+      if (lv) {
+        const onHand = Number(lv.on_hand);
+        const currentReserved = Number(lv.reserved);
+        const avail = onHand - currentReserved;
+        if (avail < needed && !allowOverselling) {
+          throw new ConflictException(
+            `Insufficient stock for "${it.title}": requested ${needed}, available ${Math.max(0, avail)}.`,
+          );
+        }
+        const nextReserved = currentReserved + needed;
+        await tx
+          .update(inventoryLevels)
+          .set({ reserved: nextReserved, updatedAt: new Date() })
+          .where(eq(inventoryLevels.id, lv.id));
+        await tx.insert(inventoryMovements).values({
+          workspaceId: tenant.workspaceId,
+          storeId: order.storeId,
+          productId: it.productId,
+          variantId: it.variantId,
+          locationId: defaultLoc.id,
+          quantityChange: -needed,
+          stockBefore: Math.max(0, avail),
+          stockAfter: Math.max(0, onHand - nextReserved),
+          reason: `Reserved for Order ${order.orderNumber}`,
+          referenceType: "order_reservation",
+          referenceId: order.id,
+          actorId: tenant.userId,
+        });
+        await tx
+          .update(orderItems)
+          .set({ qtyReserved: it.qtyReserved + needed })
+          .where(eq(orderItems.id, it.id));
+      }
+    }
   }
 
   /**
@@ -502,53 +600,44 @@ export class OrdersController {
 
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       const storeScope = buildStoreScopeCondition(orders.workspaceId, orders.storeId, tenant);
-      const baseWhere = includeArchived ? storeScope : and(storeScope, isNull(orders.archivedAt));
+      const fromDate = fromQ ? new Date(fromQ) : null;
+      const toDate = toQ ? new Date(`${toQ.slice(0, 10)}T23:59:59.999Z`) : null;
+      const searchPattern = search ? `%${search}%` : "";
+
+      const sqlConditions = [
+        storeScope,
+        ...(!includeArchived ? [isNull(orders.archivedAt)] : []),
+        ...(paymentFilter && paymentFilter !== "all" ? [ilike(orders.paymentStatus, `%${paymentFilter}%`)] : []),
+        ...(sourceFilter && sourceFilter !== "all" ? [ilike(orders.sourcePlatform, sourceFilter)] : []),
+        ...(fromDate && !Number.isNaN(fromDate.getTime()) ? [gte(orders.createdAt, fromDate)] : []),
+        ...(toDate && !Number.isNaN(toDate.getTime()) ? [lte(orders.createdAt, toDate)] : []),
+        ...(search
+          ? [
+              sql`(
+                ${orders.orderNumber} ILIKE ${searchPattern}
+                OR COALESCE(${orders.courierTrackingNumber}, '') ILIKE ${searchPattern}
+                OR COALESCE(${orders.shippingSnapshot}->>'fullName', '') ILIKE ${searchPattern}
+                OR COALESCE(${orders.shippingSnapshot}->>'phone', '') ILIKE ${searchPattern}
+                OR COALESCE(${orders.shippingSnapshot}->>'email', '') ILIKE ${searchPattern}
+                OR COALESCE(${orders.shippingSnapshot}->>'city', '') ILIKE ${searchPattern}
+              )`,
+            ]
+          : []),
+      ];
 
       const allRows = await tx
         .select()
         .from(orders)
-        .where(baseWhere)
+        .where(and(...sqlConditions))
         .orderBy(desc(orders.createdAt));
 
-      const fromMs = fromQ ? new Date(fromQ).getTime() : NaN;
-      const toMs = toQ ? new Date(`${toQ.slice(0, 10)}T23:59:59.999Z`).getTime() : NaN;
-
-      const filtered = allRows.filter((o) => {
-        if (statusFilter && statusFilter !== "all") {
-          const norm = normalizeOrderStatus(o.orderStatus);
-          if (norm !== normalizeOrderStatus(statusFilter) && o.orderStatus.toLowerCase() !== statusFilter) {
-            return false;
-          }
-        }
-        if (paymentFilter && paymentFilter !== "all") {
-          if (!String(o.paymentStatus || "").toLowerCase().includes(paymentFilter)) {
-            return false;
-          }
-        }
-        if (sourceFilter && sourceFilter !== "all") {
-          if (String(o.sourcePlatform || "").toLowerCase() !== sourceFilter) {
-            return false;
-          }
-        }
-        if (!Number.isNaN(fromMs) && o.createdAt.getTime() < fromMs) return false;
-        if (!Number.isNaN(toMs) && o.createdAt.getTime() > toMs) return false;
-        if (search) {
-          const snap = o.shippingSnapshot || {};
-          const hay = [
-            o.orderNumber,
-            o.courierTrackingNumber,
-            snap.fullName,
-            snap.phone,
-            snap.email,
-            snap.city,
-          ]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase();
-          if (!hay.includes(search)) return false;
-        }
-        return true;
-      });
+      const filtered =
+        statusFilter && statusFilter !== "all"
+          ? allRows.filter((o) => {
+              const norm = normalizeOrderStatus(o.orderStatus);
+              return norm === normalizeOrderStatus(statusFilter) || o.orderStatus.toLowerCase() === statusFilter;
+            })
+          : allRows;
 
       const total = filtered.length;
       const pageRows = filtered.slice(offset, offset + pageSize);
@@ -1216,33 +1305,7 @@ export class OrdersController {
         canonicalStatus !== "cancelled" &&
         (!Array.isArray(body.items) || !body.items.length)
       ) {
-        const defaultLoc = await this.resolveDefaultLocation(tx, tenant.workspaceId, existing.storeId);
-        const unreserved = currentItems
-          .filter((it) => it.variantId && it.qtyReserved < it.quantity)
-          .sort((a, b) => String(a.variantId).localeCompare(String(b.variantId)));
-        for (const it of unreserved) {
-          const needed = it.quantity - it.qtyReserved;
-          const locked = await tx.execute(
-            sql`SELECT id, on_hand, reserved FROM inventory_levels WHERE variant_id = ${it.variantId} AND location_id = ${defaultLoc.id} FOR UPDATE`,
-          );
-          const lv = locked[0] as { id: string; on_hand: number; reserved: number } | undefined;
-          if (lv) {
-            const avail = Number(lv.on_hand) - Number(lv.reserved);
-            if (avail < needed) {
-              throw new ConflictException(
-                `Insufficient stock for "${it.title}": requested ${needed}, available ${Math.max(0, avail)}.`,
-              );
-            }
-            await tx
-              .update(inventoryLevels)
-              .set({ reserved: Number(lv.reserved) + needed, updatedAt: new Date() })
-              .where(eq(inventoryLevels.id, lv.id));
-            await tx
-              .update(orderItems)
-              .set({ qtyReserved: it.quantity })
-              .where(eq(orderItems.id, it.id));
-          }
-        }
+        await this.reserveUnreservedOrderItems(tx, tenant, existing, currentItems);
         currentItems = await tx.select().from(orderItems).where(eq(orderItems.orderId, existing.id));
       }
 
@@ -1431,7 +1494,7 @@ export class OrdersController {
         let restockedAt = prevRet?.restockedAt || null;
 
         // Idempotent restock when physical return is received
-        if (nextRetStatus === "Return received" && !restockedAt && !existing.returnedRestockedAt) {
+        if (isReturnRestockedStatus(nextRetStatus) && !restockedAt && !existing.returnedRestockedAt) {
           const loc = await this.resolveDefaultLocation(tx, tenant.workspaceId, existing.storeId);
           let restoredUnits = 0;
           const itemsToRestock = currentItems
@@ -1483,7 +1546,7 @@ export class OrdersController {
         }
 
         // Idempotent refund ledger posting when refund is marked processed
-        if (nextRetStatus === "Refund processed" && refundMinor > 0) {
+        if (isRefundCompletedStatus(nextRetStatus) && refundMinor > 0) {
           const [existingRefundTx] = await tx
             .select({ id: financeTransactions.id })
             .from(financeTransactions)
@@ -1970,6 +2033,13 @@ export class OrdersController {
         }
 
         if (nextStatus === "cancelled") {
+          if (isDeliveredOrderStatus(ord.orderStatus, ord.courierNormalizedStatus)) {
+            skipped.push({
+              orderNumber: ord.orderNumber,
+              reason: "Delivered orders cannot be cancelled",
+            });
+            continue;
+          }
           const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, ord.id));
           await this.releaseOrderReservations(
             tx,
@@ -1979,6 +2049,17 @@ export class OrdersController {
             `Bulk cancelled: ${body.reason || "Cancelled by operator"}`,
             true,
           );
+        } else if (fromNorm === "draft" && nextStatus !== "draft") {
+          const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, ord.id));
+          try {
+            await this.reserveUnreservedOrderItems(tx, tenant, ord, items);
+          } catch (err: unknown) {
+            skipped.push({
+              orderNumber: ord.orderNumber,
+              reason: err instanceof Error ? err.message : "Insufficient stock to reserve draft order",
+            });
+            continue;
+          }
         }
 
         await tx
@@ -2052,6 +2133,8 @@ export class OrdersController {
         const r = parsed.rows[i];
         const rowNum = i + 2;
         const customerName = getCol(r, ["customername", "customer name", "customer", "name"]);
+        const phone = getCol(r, ["phone", "mobile"]).trim();
+        const email = getCol(r, ["email"]).trim().toLowerCase();
         const address = getCol(r, ["address", "shipping address", "line1"]) || "Standard Delivery Address";
         const city = getCol(r, ["city", "destination city"]) || "Unknown";
         const itemTitle = getCol(r, ["itemtitle", "item", "product", "product title"]);
@@ -2079,11 +2162,63 @@ export class OrdersController {
         const orderNumber = getCol(r, ["ordernumber", "order_number", "ref"]) || `IMP-${Date.now().toString(36).toUpperCase()}-${i + 1}`;
         const paymentMethod = getCol(r, ["paymentmethod", "payment"]) || "COD";
 
+        // Link or create customer profile
+        let customerId: string | null = null;
+        if (email || phone) {
+          const existingCust = email
+            ? (
+                await tx
+                  .select()
+                  .from(customers)
+                  .where(and(eq(customers.storeId, store.id), eq(customers.email, email)))
+                  .limit(1)
+              )[0]
+            : phone
+              ? (
+                  await tx
+                    .select()
+                    .from(customers)
+                    .where(and(eq(customers.storeId, store.id), eq(customers.phone, phone)))
+                    .limit(1)
+                )[0]
+              : undefined;
+
+          if (existingCust) {
+            customerId = existingCust.id;
+            await tx
+              .update(customers)
+              .set({
+                ordersCount: existingCust.ordersCount + 1,
+                lifetimeValueMinor: existingCust.lifetimeValueMinor + subtotalMinor,
+                updatedAt: new Date(),
+              })
+              .where(eq(customers.id, existingCust.id));
+          } else {
+            const [newCust] = await tx
+              .insert(customers)
+              .values({
+                workspaceId: tenant.workspaceId,
+                storeId: store.id,
+                fullName: customerName,
+                email: email || null,
+                phone: phone || null,
+                city,
+                countryCode: store.countryCode,
+                ordersCount: 1,
+                lifetimeValueMinor: subtotalMinor,
+                currencyCode: cur,
+              })
+              .returning();
+            customerId = newCust.id;
+          }
+        }
+
         const [createdOrder] = await tx
           .insert(orders)
           .values({
             workspaceId: tenant.workspaceId,
             storeId: store.id,
+            customerId,
             orderNumber,
             sourcePlatform: "manual",
             currencyCode: cur,
@@ -2095,8 +2230,8 @@ export class OrdersController {
             paymentStatus: "awaiting_payment",
             shippingSnapshot: {
               fullName: customerName,
-              phone: getCol(r, ["phone", "mobile"]),
-              email: getCol(r, ["email"]),
+              phone: phone || undefined,
+              email: email || undefined,
               line1: address,
               city,
               countryCode: store.countryCode,
@@ -2105,20 +2240,54 @@ export class OrdersController {
           })
           .returning();
 
-        await tx.insert(orderItems).values({
-          workspaceId: tenant.workspaceId,
-          orderId: createdOrder.id,
-          productId: matchedVar?.productId || null,
-          variantId: matchedVar?.id || null,
-          title: itemTitle || matchedVar?.title || sku,
-          sku: sku || matchedVar?.sku || "",
-          quantity: qty,
-          unitPriceMinor,
-          unitCostMinor: matchedVar?.costMinor || 0,
-          lineTotalMinor: subtotalMinor,
-        });
+        const [createdItem] = await tx
+          .insert(orderItems)
+          .values({
+            workspaceId: tenant.workspaceId,
+            orderId: createdOrder.id,
+            productId: matchedVar?.productId || null,
+            variantId: matchedVar?.id || null,
+            title: itemTitle || matchedVar?.title || sku,
+            sku: sku || matchedVar?.sku || "",
+            quantity: qty,
+            unitPriceMinor,
+            unitCostMinor: matchedVar?.costMinor || 0,
+            lineTotalMinor: subtotalMinor,
+          })
+          .returning();
+
+        if (statusRaw !== "draft" && statusRaw !== "cancelled" && createdItem.variantId) {
+          await this.reserveUnreservedOrderItems(tx, tenant, createdOrder, [createdItem], true);
+        }
 
         createdCount++;
+      }
+
+      if (createdCount > 0) {
+        await this.audit.log(
+          {
+            workspaceId: tenant.workspaceId,
+            storeId: store.id,
+            actorId: tenant.userId,
+            actorRole: tenant.roleSlug,
+            action: "order.csv_imported",
+            entityType: "order",
+            entityId: store.id,
+            newValue: { createdCount, errorCount: errors.length },
+            requestId: tenant.requestId,
+            ipAddress: tenant.ipAddress,
+          },
+          tx,
+        );
+
+        await this.redis.publishTenantEvent({
+          id: tenant.requestId,
+          workspaceId: tenant.workspaceId,
+          storeId: store.id,
+          type: "order.created",
+          payload: { importedCount: createdCount },
+          occurredAt: new Date().toISOString(),
+        });
       }
 
       return { success: true, createdCount, errors };
@@ -2167,6 +2336,23 @@ export class OrdersController {
   @Delete("saved-views/:id")
   async deleteSavedView(@CurrentTenant() tenant: TenantContext, @Param("id") id: string) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(savedViews)
+        .where(and(eq(savedViews.id, id), eq(savedViews.workspaceId, tenant.workspaceId)))
+        .limit(1);
+      if (!existing) return { success: true, deleted: false };
+
+      const canManageSettings = hasPermission(
+        tenant.roleSlug,
+        tenant.permissions,
+        "settings:manage",
+        tenant.isPlatformSuperAdmin,
+      );
+      if (existing.userId && existing.userId !== tenant.userId && !canManageSettings) {
+        throw new ForbiddenException("You can only delete your own saved views.");
+      }
+
       await tx
         .delete(savedViews)
         .where(and(eq(savedViews.id, id), eq(savedViews.workspaceId, tenant.workspaceId)));
@@ -2189,46 +2375,6 @@ export class OrdersController {
         tx.select().from(orders).where(and(orderScope, isNull(orders.archivedAt))),
       ]);
 
-      // Compute real COD reliability & last purchase from orders table
-      const statsByCustomer = new Map<
-        string,
-        {
-          totalOrders: number;
-          deliveredCount: number;
-          returnedCount: number;
-          cancelledCount: number;
-          deliveredSpendMinor: number;
-          lastOrderAt: Date | null;
-        }
-      >();
-
-      for (const o of allOrders) {
-        if (!o.customerId) continue;
-        const st = statsByCustomer.get(o.customerId) || {
-          totalOrders: 0,
-          deliveredCount: 0,
-          returnedCount: 0,
-          cancelledCount: 0,
-          deliveredSpendMinor: 0,
-          lastOrderAt: null,
-        };
-        st.totalOrders += 1;
-        if (isDeliveredOrderStatus(o.orderStatus, o.courierNormalizedStatus)) {
-          st.deliveredCount += 1;
-          st.deliveredSpendMinor += o.totalMinor;
-        }
-        if (isReturnedOrderStatus(o.orderStatus, o.courierNormalizedStatus)) {
-          st.returnedCount += 1;
-        }
-        if (isCancelledOrderStatus(o.orderStatus)) {
-          st.cancelledCount += 1;
-        }
-        if (!st.lastOrderAt || o.createdAt > st.lastOrderAt) {
-          st.lastOrderAt = o.createdAt;
-        }
-        statsByCustomer.set(o.customerId, st);
-      }
-
       const filtered = search
         ? list.filter((c) =>
             `${c.fullName} ${c.email || ""} ${c.phone || ""} ${c.city} ${(c.tags || []).join(" ")}`
@@ -2237,28 +2383,20 @@ export class OrdersController {
           )
         : list;
 
+      const defaultCur = tenant.storeCurrency || tenant.defaultCurrency || "USD";
       return {
         success: true,
         customers: filtered.map((c) => {
-          const st = statsByCustomer.get(c.id);
-          const totalOrd = st ? st.totalOrders : c.ordersCount;
-          const delivered = st?.deliveredCount || 0;
-          const returned = st?.returnedCount || 0;
-          const closed = delivered + returned;
-          const codReliabilityPct = closed > 0 ? Math.round((delivered / closed) * 100) : null;
-          const ltvMinor = st ? st.deliveredSpendMinor || c.lifetimeValueMinor : c.lifetimeValueMinor;
+          const cur = c.currencyCode || defaultCur;
+          const matched = allOrders.filter((o) => orderBelongsToCustomer(o, c));
+          const metrics = computeCustomerMetrics(c, matched, cur);
 
           return {
             ...c,
             name: c.fullName,
-            ordersCount: totalOrd,
-            deliveredCount: delivered,
-            returnedCount: returned,
-            cancelledCount: st?.cancelledCount || 0,
-            codReliabilityPct,
-            lastOrderAt: st?.lastOrderAt || null,
-            lifetimeValue: fromMinorUnits(ltvMinor, c.currencyCode),
-            averageOrderValue: totalOrd > 0 ? fromMinorUnits(Math.round(ltvMinor / totalOrd), c.currencyCode) : 0,
+            ...metrics,
+            returnedCount: metrics.rtoOrReturnedCount,
+            averageOrderValue: metrics.avgOrderValue,
           };
         }),
       };

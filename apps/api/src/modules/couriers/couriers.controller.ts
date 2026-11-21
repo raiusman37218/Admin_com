@@ -11,13 +11,21 @@ import {
   Req,
   UnauthorizedException,
 } from "@nestjs/common";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { FastifyRequest } from "fastify";
 import { z } from "zod";
-import { COURIER_PROVIDER_TYPES, fromMinorUnits, normalizeCourierStatusText } from "@commerce-os/shared";
+import {
+  COURIER_PROVIDER_TYPES,
+  fromMinorUnits,
+  isCancelledOrderStatus,
+  normalizeCourierStatusText,
+} from "@commerce-os/shared";
 import { DatabaseService } from "../../db";
 import {
   courierAccounts,
+  inventoryLevels,
+  inventoryLocations,
+  inventoryMovements,
   orderFulfillmentItems,
   orderFulfillments,
   orderItems,
@@ -96,6 +104,94 @@ export class CouriersController {
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
+  }
+
+  private async resolveDefaultLocation(
+    tx: Parameters<Parameters<DatabaseService["withTenant"]>[1]>[0],
+    workspaceId: string,
+    storeId: string,
+  ) {
+    let [loc] = await tx
+      .select()
+      .from(inventoryLocations)
+      .where(and(eq(inventoryLocations.storeId, storeId), eq(inventoryLocations.isDefault, true)))
+      .limit(1);
+    if (!loc) {
+      [loc] = await tx
+        .insert(inventoryLocations)
+        .values({ workspaceId, storeId, name: "Default Warehouse", code: "MAIN", isDefault: true })
+        .returning();
+    }
+    return loc;
+  }
+
+  /**
+   * Atomically deducts `on_hand` and releases `reserved` for the specified fulfilled item quantities,
+   * recording an `inventory_movements` ledger entry and updating `order_items.qty_fulfilled` / `qty_reserved`.
+   */
+  private async fulfillOrderStockInTx(
+    tx: Parameters<Parameters<DatabaseService["withTenant"]>[1]>[0],
+    workspaceId: string,
+    actorId: string | null,
+    order: typeof orders.$inferSelect,
+    itemsToFulfill: Array<{ item: typeof orderItems.$inferSelect; fulfillQty: number }>,
+  ) {
+    const valid = itemsToFulfill
+      .filter((entry) => entry.fulfillQty > 0)
+      .sort((a, b) => String(a.item.variantId || "").localeCompare(String(b.item.variantId || "")));
+    if (!valid.length) return;
+
+    const loc = await this.resolveDefaultLocation(tx, workspaceId, order.storeId);
+
+    for (const { item, fulfillQty } of valid) {
+      const nextFulfilled = Math.min(item.quantity, item.qtyFulfilled + fulfillQty);
+      const actualDelta = Math.max(0, nextFulfilled - item.qtyFulfilled);
+      if (actualDelta <= 0) continue;
+
+      let releasedFromItem = Math.min(item.qtyReserved, actualDelta);
+
+      if (item.variantId) {
+        const locked = await tx.execute(
+          sql`SELECT id, on_hand, reserved FROM inventory_levels WHERE variant_id = ${item.variantId} AND location_id = ${loc.id} FOR UPDATE`,
+        );
+        const lv = locked[0] as { id: string; on_hand: number; reserved: number } | undefined;
+        if (lv) {
+          const beforeOnHand = Number(lv.on_hand);
+          const afterOnHand = Math.max(0, beforeOnHand - actualDelta);
+          const releaseReserved = Math.min(Number(lv.reserved), item.qtyReserved, actualDelta);
+          const afterReserved = Math.max(0, Number(lv.reserved) - releaseReserved);
+          releasedFromItem = releaseReserved;
+
+          await tx
+            .update(inventoryLevels)
+            .set({ onHand: afterOnHand, reserved: afterReserved, updatedAt: new Date() })
+            .where(eq(inventoryLevels.id, lv.id));
+
+          await tx.insert(inventoryMovements).values({
+            workspaceId,
+            storeId: order.storeId,
+            productId: item.productId,
+            variantId: item.variantId,
+            locationId: loc.id,
+            quantityChange: -actualDelta,
+            stockBefore: beforeOnHand,
+            stockAfter: afterOnHand,
+            reason: `Fulfilled Order ${order.orderNumber}`,
+            referenceType: "order_fulfillment",
+            referenceId: order.id,
+            actorId,
+          });
+        }
+      }
+
+      await tx
+        .update(orderItems)
+        .set({
+          qtyFulfilled: nextFulfilled,
+          qtyReserved: Math.max(0, item.qtyReserved - releasedFromItem),
+        })
+        .where(eq(orderItems.id, item.id));
+    }
   }
 
   @Get("couriers")
@@ -502,6 +598,7 @@ export class CouriersController {
       let nextShippingSnapshot = order.shippingSnapshot;
       let description = input.note || "";
 
+      let cogsPatch: Partial<typeof orders.$inferInsert> = {};
       if (input.action === "reattempt") {
         nextCourierStatus = "out_for_delivery";
         nextRawStatus = "Reattempt Requested";
@@ -517,10 +614,28 @@ export class CouriersController {
         };
         description = description || `Updated delivery address (${nextShippingSnapshot.city || ""} ${nextShippingSnapshot.line1 || ""})`;
       } else if (input.action === "mark_delivered") {
+        if (isCancelledOrderStatus(order.orderStatus)) {
+          throw new BadRequestException("Cannot mark a cancelled order as delivered.");
+        }
         nextCourierStatus = "delivered";
         nextRawStatus = "Delivered";
         nextOrderStatus = "delivered";
         description = description || "Marked delivered from Shipping Hub";
+
+        const lines = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+        await this.fulfillOrderStockInTx(
+          tx,
+          tenant.workspaceId,
+          tenant.userId,
+          order,
+          lines.map((li) => ({ item: li, fulfillQty: Math.max(0, li.quantity - li.qtyFulfilled) })),
+        );
+        if (order.cogsSnapshotMinor === null || order.cogsSnapshotMinor === undefined) {
+          cogsPatch = {
+            cogsSnapshotMinor: lines.reduce((s, li) => s + li.unitCostMinor * li.quantity, 0),
+            cogsSnapshotAt: now,
+          };
+        }
       } else if (input.action === "initiate_rto") {
         nextCourierStatus = "returned";
         nextRawStatus = "RTO Initiated";
@@ -531,11 +646,14 @@ export class CouriersController {
       const [updated] = await tx
         .update(orders)
         .set({
+          version: order.version + 1,
           courierNormalizedStatus: nextCourierStatus,
           courierRawStatus: nextRawStatus,
           orderStatus: nextOrderStatus,
           shippingSnapshot: nextShippingSnapshot,
-          ...(input.action === "mark_delivered" ? { deliveredAt: order.deliveredAt || now, fulfillmentStatus: "fulfilled" } : {}),
+          ...(input.action === "mark_delivered"
+            ? { deliveredAt: order.deliveredAt || now, fulfillmentStatus: "fulfilled", ...cogsPatch }
+            : {}),
           ...(input.action === "initiate_rto" ? { returnedAt: order.returnedAt || now } : {}),
           courierLastSyncedAt: now,
           updatedAt: now,
@@ -589,7 +707,8 @@ export class CouriersController {
   }
 
   /**
-   * Handles live single/bulk shipment tracking syncs from CourierOperationsPanel (fixes BUG-07).
+   * Handles live single/bulk shipment tracking syncs from CourierOperationsPanel (fixes BUG-07 & P4-01/P4-04).
+   * External courier HTTP calls run outside database transactions.
    */
   @Post("couriers/operations")
   @RequirePermissions("couriers:book")
@@ -597,15 +716,14 @@ export class CouriersController {
     @CurrentTenant() tenant: TenantContext,
     @Body() body: { action?: string; orderId?: string; trackingNumber?: string },
   ) {
-    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
-      const accounts = await tx
+    const { accounts, targetOrders } = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const accRows = await tx
         .select()
         .from(courierAccounts)
         .where(and(eq(courierAccounts.workspaceId, tenant.workspaceId), eq(courierAccounts.status, "active")));
-      const accMap = new Map(accounts.map((a) => [a.id, a]));
 
       const orderScope = buildStoreScopeCondition(orders.workspaceId, orders.storeId, tenant);
-      const targetOrders = body.orderId
+      const ordRows = body.orderId
         ? await tx
             .select()
             .from(orders)
@@ -613,80 +731,132 @@ export class CouriersController {
             .limit(1)
         : await tx.select().from(orders).where(orderScope).orderBy(desc(orders.createdAt)).limit(100);
 
+      return { accounts: accRows, targetOrders: ordRows };
+    });
+
+    const accMap = new Map(accounts.map((a) => [a.id, a]));
+    const trackResults: Array<{
+      order: typeof orders.$inferSelect;
+      track?: Awaited<ReturnType<ReturnType<CourierAdapterRegistry["get"]>["trackShipment"]>>;
+      error?: string;
+    }> = [];
+
+    for (const order of targetOrders) {
+      if (!order.courierTrackingNumber) continue;
+      if (order.courierNormalizedStatus === "delivered" || order.courierNormalizedStatus === "returned") {
+        if (!body.orderId) continue;
+      }
+      const acc =
+        (order.courierAccountId ? accMap.get(order.courierAccountId) : undefined) ||
+        accounts.find((a) => a.provider === order.courierProvider);
+      if (!acc) continue;
+
+      const adapter = this.adapterRegistry.get(acc.provider);
+      try {
+        const creds = acc.credentialsEncrypted
+          ? this.crypto.decryptJson<Record<string, string>>(acc.credentialsEncrypted)
+          : {};
+        const track = await adapter.trackShipment(
+          {
+            workspaceId: tenant.workspaceId,
+            courierAccountId: acc.id,
+            provider: acc.provider as (typeof COURIER_PROVIDER_TYPES)[number],
+            apiBaseUrl: acc.apiBaseUrl,
+            merchantId: acc.merchantId,
+            pickupAddressCode: acc.pickupAddressCode,
+            credentials: creds,
+            settings: acc.settings,
+          },
+          order.courierTrackingNumber,
+        );
+        trackResults.push({ order, track });
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : "Courier sync failed";
+        trackResults.push({ order, error: message });
+      }
+    }
+
+    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       let synced = 0;
       const failed: Array<{ orderId: string; orderNumber: string; error: string }> = [];
 
-      for (const order of targetOrders) {
-        if (!order.courierTrackingNumber) continue;
-        if (order.courierNormalizedStatus === "delivered" || order.courierNormalizedStatus === "returned") {
-          if (!body.orderId) continue;
-        }
-        const acc =
-          (order.courierAccountId ? accMap.get(order.courierAccountId) : undefined) ||
-          accounts.find((a) => a.provider === order.courierProvider);
-        if (!acc) continue;
-
-        const adapter = this.adapterRegistry.get(acc.provider);
-        try {
-          const creds = acc.credentialsEncrypted
-            ? this.crypto.decryptJson<Record<string, string>>(acc.credentialsEncrypted)
-            : {};
-          const track = await adapter.trackShipment(
-            {
-              workspaceId: tenant.workspaceId,
-              courierAccountId: acc.id,
-              provider: acc.provider as (typeof COURIER_PROVIDER_TYPES)[number],
-              apiBaseUrl: acc.apiBaseUrl,
-              merchantId: acc.merchantId,
-              pickupAddressCode: acc.pickupAddressCode,
-              credentials: creds,
-              settings: acc.settings,
-            },
-            order.courierTrackingNumber,
-          );
-
-          const patch: Partial<typeof orders.$inferInsert> = {
-            courierRawStatus: track.rawStatus,
-            courierNormalizedStatus: track.normalizedStatus,
-            courierLastSyncedAt: new Date(),
-            courierSyncError: null,
-            updatedAt: new Date(),
-          };
-          if (track.normalizedStatus === "delivered" && !order.deliveredAt) {
-            patch.orderStatus = "delivered";
-            patch.deliveredAt = new Date();
-            const lines = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
-            patch.cogsSnapshotMinor = lines.reduce((s, li) => s + li.unitCostMinor * li.quantity, 0);
-            patch.cogsSnapshotAt = new Date();
-          } else if (track.normalizedStatus === "returned" && !order.returnedAt) {
-            patch.orderStatus = "returned";
-            patch.returnedAt = new Date();
-          }
-
-          await tx.update(orders).set(patch).where(eq(orders.id, order.id));
-          await tx
-            .update(orderFulfillments)
-            .set({
-              rawStatus: track.rawStatus,
-              normalizedStatus: track.normalizedStatus,
-              rawResponse: track.rawResponse,
-              updatedAt: new Date(),
-            })
-            .where(
-              and(
-                eq(orderFulfillments.orderId, order.id),
-                eq(orderFulfillments.trackingNumber, order.courierTrackingNumber),
-              ),
-            );
-          synced += 1;
-        } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : "Courier sync failed";
+      for (const item of trackResults) {
+        const { order, track, error } = item;
+        if (error || !track) {
+          const msg = error || "Courier sync failed";
           await tx
             .update(orders)
-            .set({ courierSyncError: message, courierLastSyncedAt: new Date() })
+            .set({ courierSyncError: msg, courierLastSyncedAt: new Date() })
             .where(eq(orders.id, order.id));
-          failed.push({ orderId: order.id, orderNumber: order.orderNumber, error: message });
+          failed.push({ orderId: order.id, orderNumber: order.orderNumber, error: msg });
+          continue;
         }
+
+        const now = new Date();
+        const statusChanged =
+          track.rawStatus !== order.courierRawStatus || track.normalizedStatus !== order.courierNormalizedStatus;
+
+        const patch: Partial<typeof orders.$inferInsert> = {
+          courierRawStatus: track.rawStatus,
+          courierNormalizedStatus: track.normalizedStatus,
+          courierLastSyncedAt: now,
+          courierSyncError: null,
+          updatedAt: now,
+        };
+
+        if (track.normalizedStatus === "delivered" && !isCancelledOrderStatus(order.orderStatus)) {
+          patch.orderStatus = "delivered";
+          patch.fulfillmentStatus = "fulfilled";
+          if (!order.deliveredAt) {
+            patch.deliveredAt = now;
+          }
+          const lines = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+          await this.fulfillOrderStockInTx(
+            tx,
+            tenant.workspaceId,
+            tenant.userId,
+            order,
+            lines.map((li) => ({ item: li, fulfillQty: Math.max(0, li.quantity - li.qtyFulfilled) })),
+          );
+          if (order.cogsSnapshotMinor === null || order.cogsSnapshotMinor === undefined) {
+            patch.cogsSnapshotMinor = lines.reduce((s, li) => s + li.unitCostMinor * li.quantity, 0);
+            patch.cogsSnapshotAt = now;
+          }
+        } else if (track.normalizedStatus === "returned" && !order.returnedAt) {
+          patch.orderStatus = "returned";
+          patch.returnedAt = now;
+        }
+
+        await tx.update(orders).set(patch).where(eq(orders.id, order.id));
+        const updatedFulfillments = await tx
+          .update(orderFulfillments)
+          .set({
+            rawStatus: track.rawStatus,
+            normalizedStatus: track.normalizedStatus,
+            rawResponse: track.rawResponse,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(orderFulfillments.orderId, order.id),
+              eq(orderFulfillments.trackingNumber, order.courierTrackingNumber!),
+            ),
+          )
+          .returning({ id: orderFulfillments.id });
+
+        if (statusChanged) {
+          await tx.insert(shipmentEvents).values({
+            workspaceId: tenant.workspaceId,
+            fulfillmentId: updatedFulfillments[0]?.id || null,
+            orderId: order.id,
+            status: track.normalizedStatus,
+            rawStatus: track.rawStatus,
+            location: order.shippingSnapshot?.city || "",
+            description: `Courier tracking updated to ${track.rawStatus}`,
+            occurredAt: now,
+          });
+        }
+        synced += 1;
       }
 
       const payload = await this.fetchOperationsPayload(tx, tenant);
@@ -741,17 +911,22 @@ export class CouriersController {
       items?: Array<{ orderItemId: string; quantity: number }>;
     },
   ) {
-    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
-      const [order] = await tx
+    const preferredProvider = body.deliveryMethod ? String(body.deliveryMethod).trim().toLowerCase() : "";
+
+    // 1. Read order, courier account, and line items outside the external HTTP call
+    const { order, account, lines } = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const [ord] = await tx
         .select()
         .from(orders)
         .where(and(eq(orders.id, orderId), eq(orders.workspaceId, tenant.workspaceId)))
         .limit(1);
-      if (!order) throw new BadRequestException("Order not found.");
-      assertStoreAllowed(tenant, order.storeId);
+      if (!ord) throw new BadRequestException("Order not found.");
+      assertStoreAllowed(tenant, ord.storeId);
+      if (isCancelledOrderStatus(ord.orderStatus)) {
+        throw new BadRequestException("Cancelled orders cannot be booked for shipment.");
+      }
 
-      const preferredProvider = body.deliveryMethod ? String(body.deliveryMethod).trim().toLowerCase() : "";
-      const [account] = body.courierAccountId
+      const [acc] = body.courierAccountId
         ? await tx
             .select()
             .from(courierAccounts)
@@ -775,48 +950,55 @@ export class CouriersController {
               .where(and(eq(courierAccounts.workspaceId, tenant.workspaceId), eq(courierAccounts.status, "active")))
               .limit(1);
 
-      const provider = account?.provider || "manual";
-      const adapter = this.adapterRegistry.get(provider);
-      const credentials = account?.credentialsEncrypted
-        ? this.crypto.decryptJson<Record<string, string>>(account.credentialsEncrypted)
-        : {};
+      const lineRows = await tx.select().from(orderItems).where(eq(orderItems.orderId, ord.id));
+      return { order: ord, account: acc, lines: lineRows };
+    });
 
-      const lines = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
-      const itemCount = Math.max(1, lines.reduce((s, li) => s + li.quantity, 0));
-      const itemSummary =
-        lines
-          .map((li) => `${li.title}${li.variantLabel ? ` (${li.variantLabel})` : ""} x${li.quantity}`)
-          .join(", ")
-          .slice(0, 240) || `Order ${order.orderNumber}`;
+    const provider = account?.provider || "manual";
+    const adapter = this.adapterRegistry.get(provider);
+    const credentials = account?.credentialsEncrypted
+      ? this.crypto.decryptJson<Record<string, string>>(account.credentialsEncrypted)
+      : {};
 
-      const booking = await adapter.bookShipment(
-        {
-          workspaceId: tenant.workspaceId,
-          courierAccountId: account?.id || "manual",
-          provider: provider as (typeof COURIER_PROVIDER_TYPES)[number],
-          apiBaseUrl: account?.apiBaseUrl,
-          merchantId: account?.merchantId,
-          pickupAddressCode: body.pickupAddressCode || account?.pickupAddressCode,
-          credentials,
-          settings: account?.settings || {},
-        },
-        {
-          orderNumber: order.orderNumber,
-          invoiceAmountMinor: order.codDueMinor,
-          currencyCode: order.currencyCode,
-          serviceType: order.codDueMinor > 0 ? "COD" : "PREPAID",
-          itemCount,
-          itemSummary,
-          recipientName: order.shippingSnapshot?.fullName || "Customer",
-          recipientPhone: order.shippingSnapshot?.phone || "",
-          deliveryAddress: order.shippingSnapshot?.line1 || "",
-          destinationCity: order.shippingSnapshot?.city || "",
-          pickupAddressCode: body.pickupAddressCode || account?.pickupAddressCode || undefined,
-          returnAddressCode: body.returnAddressCode || undefined,
-          notes: order.internalNotes,
-        },
-      );
+    const itemCount = Math.max(1, lines.reduce((s, li) => s + li.quantity, 0));
+    const itemSummary =
+      lines
+        .map((li) => `${li.title}${li.variantLabel ? ` (${li.variantLabel})` : ""} x${li.quantity}`)
+        .join(", ")
+        .slice(0, 240) || `Order ${order.orderNumber}`;
 
+    // 2. Call external courier API outside database transaction
+    const booking = await adapter.bookShipment(
+      {
+        workspaceId: tenant.workspaceId,
+        courierAccountId: account?.id || "manual",
+        provider: provider as (typeof COURIER_PROVIDER_TYPES)[number],
+        apiBaseUrl: account?.apiBaseUrl,
+        merchantId: account?.merchantId,
+        pickupAddressCode: body.pickupAddressCode || account?.pickupAddressCode,
+        credentials,
+        settings: account?.settings || {},
+      },
+      {
+        orderNumber: order.orderNumber,
+        invoiceAmountMinor: order.codDueMinor,
+        currencyCode: order.currencyCode,
+        serviceType: order.codDueMinor > 0 ? "COD" : "PREPAID",
+        itemCount,
+        itemSummary,
+        recipientName: order.shippingSnapshot?.fullName || "Customer",
+        recipientPhone: order.shippingSnapshot?.phone || "",
+        deliveryAddress: order.shippingSnapshot?.line1 || "",
+        destinationCity: order.shippingSnapshot?.city || "",
+        pickupAddressCode: body.pickupAddressCode || account?.pickupAddressCode || undefined,
+        returnAddressCode: body.returnAddressCode || undefined,
+        notes: order.internalNotes,
+      },
+    );
+
+    // 3. Persist fulfillment, deduct inventory stock for booked quantities, and record shipment event
+    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const currentLines = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
       const [createdFulfillment] = await tx
         .insert(orderFulfillments)
         .values({
@@ -842,8 +1024,9 @@ export class CouriersController {
         orderItemId: string;
         quantity: number;
       }> = [];
+      const itemsToFulfill: Array<{ item: typeof orderItems.$inferSelect; fulfillQty: number }> = [];
 
-      for (const li of lines) {
+      for (const li of currentLines) {
         const remaining = Math.max(0, li.quantity - li.qtyFulfilled);
         if (remaining <= 0) continue;
         const fulfillQty =
@@ -858,15 +1041,14 @@ export class CouriersController {
           orderItemId: li.id,
           quantity: fulfillQty,
         });
-
-        await tx
-          .update(orderItems)
-          .set({ qtyFulfilled: Math.min(li.quantity, li.qtyFulfilled + fulfillQty) })
-          .where(eq(orderItems.id, li.id));
+        itemsToFulfill.push({ item: li, fulfillQty });
       }
 
       if (fulfillmentLineRows.length > 0) {
         await tx.insert(orderFulfillmentItems).values(fulfillmentLineRows);
+      }
+      if (itemsToFulfill.length > 0) {
+        await this.fulfillOrderStockInTx(tx, tenant.workspaceId, tenant.userId, order, itemsToFulfill);
       }
 
       await tx.insert(shipmentEvents).values({
@@ -1018,20 +1200,82 @@ export class CouriersController {
     const tracking = String(payload?.trackingNumber || payload?.tracking_number || "").trim();
     const rawStatus = String(payload?.status || payload?.transactionStatus || "").trim();
     if (tracking && rawStatus) {
+      const normalized = normalizeCourierStatusText(rawStatus, true);
       await this.dbService.withTenant(account.workspaceId, async (tx) => {
-        await tx
-          .update(orders)
-          .set({
-            courierRawStatus: rawStatus,
-            courierNormalizedStatus: normalizeCourierStatusText(rawStatus, true),
-            courierLastSyncedAt: new Date(),
-          })
+        const matchedOrders = await tx
+          .select()
+          .from(orders)
           .where(
             and(
               eq(orders.workspaceId, account.workspaceId),
               eq(orders.courierTrackingNumber, tracking),
             ),
           );
+
+        const now = new Date();
+        for (const order of matchedOrders) {
+          const statusChanged =
+            rawStatus !== order.courierRawStatus || normalized !== order.courierNormalizedStatus;
+
+          const patch: Partial<typeof orders.$inferInsert> = {
+            courierRawStatus: rawStatus,
+            courierNormalizedStatus: normalized,
+            courierLastSyncedAt: now,
+            updatedAt: now,
+          };
+
+          if (normalized === "delivered" && !isCancelledOrderStatus(order.orderStatus)) {
+            patch.orderStatus = "delivered";
+            patch.fulfillmentStatus = "fulfilled";
+            if (!order.deliveredAt) {
+              patch.deliveredAt = now;
+            }
+            const lines = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+            await this.fulfillOrderStockInTx(
+              tx,
+              account.workspaceId,
+              null,
+              order,
+              lines.map((li) => ({ item: li, fulfillQty: Math.max(0, li.quantity - li.qtyFulfilled) })),
+            );
+            if (order.cogsSnapshotMinor === null || order.cogsSnapshotMinor === undefined) {
+              patch.cogsSnapshotMinor = lines.reduce((s, li) => s + li.unitCostMinor * li.quantity, 0);
+              patch.cogsSnapshotAt = now;
+            }
+          } else if (normalized === "returned" && !order.returnedAt) {
+            patch.orderStatus = "returned";
+            patch.returnedAt = now;
+          }
+
+          await tx.update(orders).set(patch).where(eq(orders.id, order.id));
+          const updatedFulfillments = await tx
+            .update(orderFulfillments)
+            .set({
+              rawStatus,
+              normalizedStatus: normalized,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(orderFulfillments.orderId, order.id),
+                eq(orderFulfillments.trackingNumber, tracking),
+              ),
+            )
+            .returning({ id: orderFulfillments.id });
+
+          if (statusChanged) {
+            await tx.insert(shipmentEvents).values({
+              workspaceId: account.workspaceId,
+              fulfillmentId: updatedFulfillments[0]?.id || null,
+              orderId: order.id,
+              status: normalized,
+              rawStatus,
+              location: String(payload?.city || payload?.location || order.shippingSnapshot?.city || ""),
+              description: `Courier webhook status: ${rawStatus}`,
+              occurredAt: now,
+            });
+          }
+        }
       });
     }
 
