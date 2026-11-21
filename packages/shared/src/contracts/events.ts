@@ -14,6 +14,7 @@ export interface RealtimeTenantEvent {
   id: string;
   workspaceId: string;
   storeId?: string | null;
+  userId?: string | null;
   type: RealtimeEventType;
   payload: Record<string, unknown>;
   occurredAt: string;

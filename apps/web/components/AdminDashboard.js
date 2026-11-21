@@ -436,26 +436,28 @@ export default function AdminDashboard({ initialSection = "" }) {
     refreshWorkspace();
   }, [adminAuthChecked, currentAdminUser?.id, activeWorkspace?.id, activeStoreId]);
 
-  // Live SSE realtime updates (orders/inventory/catalog events trigger debounced refresh)
+  // Live SSE realtime updates (orders/inventory/catalog/courier/settlement events trigger debounced refresh)
   const sseRefreshTimerRef = useRef(null);
+  const { subscribeRealtime } = tenant;
   useEffect(() => {
-    if (!lastRealtimeEvent || !currentAdminUser) return;
-    if (
-      lastRealtimeEvent.type === "order.created" ||
-      lastRealtimeEvent.type === "order.updated" ||
-      lastRealtimeEvent.type === "order.deleted" ||
-      lastRealtimeEvent.type === "inventory.updated" ||
-      lastRealtimeEvent.type === "catalog.updated"
-    ) {
-      if (sseRefreshTimerRef.current) clearTimeout(sseRefreshTimerRef.current);
-      sseRefreshTimerRef.current = setTimeout(() => {
-        refreshWorkspace();
-      }, 300);
-    }
-    return () => {
-      if (sseRefreshTimerRef.current) clearTimeout(sseRefreshTimerRef.current);
-    };
-  }, [lastRealtimeEvent]);
+    if (!subscribeRealtime || !currentAdminUser) return undefined;
+    return subscribeRealtime((evt) => {
+      if (
+        evt?.type === "order.created" ||
+        evt?.type === "order.updated" ||
+        evt?.type === "order.deleted" ||
+        evt?.type === "inventory.updated" ||
+        evt?.type === "catalog.updated" ||
+        evt?.type === "courier.synced" ||
+        evt?.type === "settlement.synced"
+      ) {
+        if (sseRefreshTimerRef.current) clearTimeout(sseRefreshTimerRef.current);
+        sseRefreshTimerRef.current = setTimeout(() => {
+          refreshWorkspace();
+        }, 300);
+      }
+    });
+  }, [subscribeRealtime, currentAdminUser?.id]);
 
   useEffect(() => {
     if (activeSectionReady) localStorage.setItem("commerceos-admin-active-section", active);

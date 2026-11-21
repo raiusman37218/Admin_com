@@ -162,6 +162,7 @@ const ReconcileBatchSchema = z.object({
 const CreateNotificationSchema = z.object({
   category: z.enum(["order", "cod", "inventory", "shipping", "finance", "security"]).optional().default("order"),
   severity: z.enum(["info", "warning", "critical", "success"]).optional().default("info"),
+  scope: z.enum(["team", "personal"]).optional().default("team"),
   title: z.string().trim().min(1).max(180),
   body: z.string().trim().max(1000).optional().default(""),
   actionUrl: z.string().trim().max(240).optional().default("/"),
@@ -1562,7 +1563,7 @@ export class Phase3AnalyticsAndFinanceController {
         .values({
           workspaceId: tenant.workspaceId,
           storeId: tenant.storeId,
-          userId: tenant.userId,
+          userId: input.scope === "personal" ? tenant.userId : null,
           category: input.category,
           severity: input.severity,
           title: input.title,
@@ -1577,6 +1578,7 @@ export class Phase3AnalyticsAndFinanceController {
       id: randomUUID(),
       workspaceId: tenant.workspaceId,
       storeId: tenant.storeId,
+      userId: created.userId,
       type: "notification.created",
       payload: { notification: created },
       occurredAt: new Date().toISOString(),

@@ -21,6 +21,7 @@ import {
 } from "../../db/schema";
 import { AuditService } from "../../common/audit.service";
 import { CryptoService } from "../../common/crypto.service";
+import { RedisService } from "../../common/redis.service";
 import { CurrentTenant, TenantContext } from "../../common/decorators/current-tenant.decorator";
 import { RequirePermissions } from "../../common/decorators/permissions.decorator";
 import { buildStoreScopeCondition } from "../../common/tenant-scope";
@@ -51,6 +52,7 @@ export class FinanceController {
     private readonly crypto: CryptoService,
     private readonly adapterRegistry: CourierAdapterRegistry,
     private readonly reportService: FinanceReportService,
+    private readonly redis: RedisService,
   ) {}
 
   @Get("overview")
@@ -1212,10 +1214,21 @@ export class FinanceController {
         return count;
       });
 
+      if (synced > 0) {
+        await this.redis.publishTenantEvent({
+          id: tenant.requestId || randomUUID(),
+          workspaceId: tenant.workspaceId,
+          storeId: tenant.storeId,
+          type: "settlement.synced",
+          payload: { action: "sync", synced, failedCount: failed.length },
+          occurredAt: new Date().toISOString(),
+        });
+      }
+
       return { success: true, synced, failed };
     }
 
-    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+    const batchResult = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       // Action: void a settlement batch (also voids cashbook receipt and unlinks settlements)
       if (body.action === "void_batch" && body.batchId) {
         const [existingBatch] = await tx
@@ -1404,5 +1417,21 @@ export class FinanceController {
 
       return { success: true, batch };
     });
+
+    await this.redis.publishTenantEvent({
+      id: tenant.requestId || randomUUID(),
+      workspaceId: tenant.workspaceId,
+      storeId: tenant.storeId,
+      type: "settlement.synced",
+      payload: {
+        action: body.action || "reconcile",
+        batchId: batchResult.batch.id,
+        batchNumber: batchResult.batch.batchNumber,
+        status: batchResult.batch.status,
+      },
+      occurredAt: new Date().toISOString(),
+    });
+
+    return batchResult;
   }
 }

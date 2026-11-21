@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bell,
@@ -28,6 +28,8 @@ export default function NotificationsAndSecurityDrawer() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [liveToast, setLiveToast] = useState(null);
+  const toastTimerRef = useRef(null);
 
   // Custom team notification composer
   const [noteTitle, setNoteTitle] = useState("");
@@ -69,14 +71,31 @@ export default function NotificationsAndSecurityDrawer() {
     loadData();
   }, [loadData]);
 
+  const subscribeRealtime = tenant?.subscribeRealtime;
   useEffect(() => {
-    if (!tenant?.subscribeRealtime) return undefined;
-    return tenant.subscribeRealtime((evt) => {
+    if (!subscribeRealtime) return undefined;
+    const unsubscribe = subscribeRealtime((evt) => {
       if (evt?.type === "notification.created") {
         loadData();
+        const note = evt?.payload?.notification;
+        if (note?.title) {
+          setLiveToast({
+            title: note.title,
+            body: note.body || "",
+            severity: note.severity || "info",
+          });
+          if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = setTimeout(() => {
+            setLiveToast(null);
+          }, 6000);
+        }
       }
     });
-  }, [tenant, loadData]);
+    return () => {
+      unsubscribe?.();
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, [subscribeRealtime, loadData]);
 
   async function handleMarkAllRead() {
     setBusy(true);
@@ -280,6 +299,62 @@ export default function NotificationsAndSecurityDrawer() {
           </span>
         )}
       </button>
+
+      {/* Live SSE Notification Toast */}
+      {liveToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            bottom: "20px",
+            right: "20px",
+            zIndex: 1200,
+            maxWidth: "360px",
+            background: "#0f172a",
+            color: "#f8fafc",
+            border: "1px solid rgba(255,255,255,0.16)",
+            borderRadius: "10px",
+            padding: "12px 14px",
+            boxShadow: "0 12px 32px rgba(15,23,42,0.32)",
+            display: "flex",
+            alignItems: "flex-start",
+            gap: "10px",
+          }}
+        >
+          <Bell size={16} style={{ marginTop: "2px", flexShrink: 0, color: "#38bdf8" }} />
+          <div
+            style={{ flex: 1, minWidth: 0, cursor: "pointer" }}
+            onClick={() => {
+              setActiveTab("notifications");
+              setOpen(true);
+              setLiveToast(null);
+            }}
+          >
+            <div style={{ fontSize: "13px", fontWeight: 700, lineHeight: 1.3 }}>{liveToast.title}</div>
+            {liveToast.body && (
+              <div style={{ fontSize: "12px", color: "#cbd5e1", marginTop: "3px", lineHeight: 1.35 }}>
+                {liveToast.body}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss notification toast"
+            onClick={() => setLiveToast(null)}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "#94a3b8",
+              cursor: "pointer",
+              padding: "2px",
+              display: "inline-flex",
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {/* Slide-Over Drawer */}
       {open && (

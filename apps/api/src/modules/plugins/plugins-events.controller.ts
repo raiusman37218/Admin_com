@@ -1,3 +1,4 @@
+import { createHmac, randomUUID } from "node:crypto";
 import { BadRequestException, Body, Controller, Get, Post, Query } from "@nestjs/common";
 import { and, desc, eq, gte } from "drizzle-orm";
 import { fromMinorUnits, toMinorUnits } from "@commerce-os/shared";
@@ -179,21 +180,42 @@ export class PluginsAndEventsController {
         if (targetUrl) {
           try {
             await this.crypto.assertSafeExternalUrlAsync(targetUrl);
+            const deliveryId = randomUUID();
+            const secret = pluginRow?.secretEncrypted
+              ? this.crypto.decryptJson<Record<string, string>>(pluginRow.secretEncrypted).secretHeader || ""
+              : "";
+            const bodyText = JSON.stringify({
+              id: deliveryId,
+              event: hookName,
+              test: true,
+              source: "CommerceOS",
+              workspaceId: tenant.workspaceId,
+              timestamp: new Date().toISOString(),
+            });
+            const headers: Record<string, string> = {
+              "Content-Type": "application/json",
+              "X-CommerceOS-Event": hookName,
+              "X-CommerceOS-Delivery-Id": `${deliveryId}:${pluginKey}`,
+            };
+            if (secret) {
+              headers["X-CommerceOS-Secret"] = secret;
+              headers["X-CommerceOS-Signature"] = `sha256=${createHmac("sha256", secret).update(bodyText).digest("hex")}`;
+            }
             const res = await fetch(targetUrl, {
               method: "POST",
-              headers: { "Content-Type": "application/json", "X-CommerceOS-Event": hookName },
-              body: JSON.stringify({
-                event: hookName,
-                test: true,
-                workspaceId: tenant.workspaceId,
-                timestamp: new Date().toISOString(),
-              }),
+              headers,
+              body: bodyText,
               redirect: "manual",
               signal: AbortSignal.timeout(8000),
             });
             httpStatus = res.status;
-            status = res.ok ? "success" : "failed";
-            message = res.ok ? `Delivered HTTP ${res.status}` : `Endpoint returned HTTP ${res.status}`;
+            const isRedirect = res.status >= 300 && res.status < 400;
+            status = !isRedirect && res.ok ? "success" : "failed";
+            message = isRedirect
+              ? "Redirect blocked (SSRF protection)"
+              : res.ok
+                ? `Delivered HTTP ${res.status}`
+                : `Endpoint returned HTTP ${res.status}`;
           } catch (err: unknown) {
             message = err instanceof Error ? err.message : "Webhook delivery failed";
           }

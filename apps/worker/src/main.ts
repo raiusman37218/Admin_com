@@ -6,6 +6,7 @@ import pino from "pino";
 import postgres from "postgres";
 import { normalizePgUrl, QUEUE_NAMES } from "@commerce-os/shared";
 import {
+  closeMailTransporter,
   processCommerceSync,
   processCourierSync,
   processMaintenance,
@@ -53,7 +54,16 @@ async function bootstrapWorker() {
 
   const logger = pino({
     level: process.env.NODE_ENV === "production" ? "info" : "debug",
-    redact: ["apiToken", "apiSecret", "password", "secretHeader", "smtpPass"],
+    redact: [
+      "apiToken",
+      "apiSecret",
+      "password",
+      "secretHeader",
+      "smtpPass",
+      "resetUrl",
+      "inviteUrl",
+      "token",
+    ],
   });
 
   if (
@@ -80,23 +90,42 @@ async function bootstrapWorker() {
     ...(pgConn.needsSsl ? { ssl: "require" as const } : {}),
   });
   const redis = new Redis(redisUrl, { maxRetriesPerRequest: null });
-  const connection = { url: redisUrl, maxRetriesPerRequest: null };
-  const deps = { sql, redis, logger };
+  redis.on("error", (err) => {
+    logger.warn({ err: err.message }, "Worker Redis client connection warning");
+  });
 
-  // Register repeatable scheduled jobs (replaces /api/internal/courier-sync cron & pixel cleanup)
-  const courierQueue = new Queue(QUEUE_NAMES.COURIER_SYNC, { connection });
+  const connection = { url: redisUrl, maxRetriesPerRequest: null };
+  const defaultJobOptions = {
+    attempts: 5,
+    backoff: { type: "exponential" as const, delay: 3000 },
+    removeOnComplete: { count: 500 },
+    removeOnFail: { count: 1000 },
+  };
+
+  // Register repeatable scheduled jobs & outbound webhook queue for fan-out/follow-up webhooks
+  const courierQueue = new Queue(QUEUE_NAMES.COURIER_SYNC, { connection, defaultJobOptions });
+  const outboundWebhooksQueue = new Queue(QUEUE_NAMES.OUTBOUND_WEBHOOKS, { connection, defaultJobOptions });
+  const maintenanceQueue = new Queue(QUEUE_NAMES.MAINTENANCE, { connection, defaultJobOptions });
+
+  for (const q of [courierQueue, outboundWebhooksQueue, maintenanceQueue]) {
+    q.on("error", (err) => {
+      logger.warn({ queue: q.name, err: err.message }, "Worker BullMQ queue warning");
+    });
+  }
+
   await courierQueue.upsertJobScheduler(
     "scheduled-courier-tracking-sweep",
     { pattern: process.env.COURIER_SYNC_CRON || "*/15 * * * *" },
-    { name: "scheduled-sweep", data: { workspaceId: null, orderId: null } },
+    { name: "scheduled-sweep", data: { workspaceId: null, orderId: null }, opts: defaultJobOptions },
   );
 
-  const maintenanceQueue = new Queue(QUEUE_NAMES.MAINTENANCE, { connection });
   await maintenanceQueue.upsertJobScheduler(
     "nightly-maintenance-sweep",
-    { pattern: "0 3 * * *" },
-    { name: "nightly-cleanup", data: {} },
+    { pattern: process.env.MAINTENANCE_CRON || "0 3 * * *" },
+    { name: "nightly-cleanup", data: {}, opts: defaultJobOptions },
   );
+
+  const deps = { sql, redis, logger, outboundWebhooksQueue };
 
   const workers = [
     new Worker(QUEUE_NAMES.COURIER_SYNC, (job) => processCourierSync(job, deps), {
@@ -123,27 +152,54 @@ async function bootstrapWorker() {
   ];
 
   for (const w of workers) {
+    w.on("completed", (job, result) => {
+      logger.info(
+        { queue: w.name, jobId: job.id, jobName: job.name, result },
+        "Background job completed",
+      );
+    });
     w.on("failed", (job, err) => {
-      logger.error({ queue: w.name, jobId: job?.id, err: err.message }, "Background job failed");
+      logger.error(
+        { queue: w.name, jobId: job?.id, jobName: job?.name, attemptsMade: job?.attemptsMade, err: err.message },
+        "Background job failed",
+      );
+    });
+    w.on("stalled", (jobId) => {
+      logger.warn({ queue: w.name, jobId }, "Background job stalled");
+    });
+    w.on("error", (err) => {
+      logger.error({ queue: w.name, err: err.message }, "Worker instance error");
     });
   }
 
   logger.info({ queues: Object.values(QUEUE_NAMES), concurrency }, "CommerceOS BullMQ Worker online");
 
-  const shutdown = async () => {
-    logger.info("Shutting down worker gracefully...");
+  let isShuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    logger.info({ signal }, "Shutting down worker gracefully...");
+
+    const forceTimer = setTimeout(() => {
+      logger.error({ signal }, "Worker forced shutdown after 15s timeout");
+      process.exit(1);
+    }, 15_000);
+    forceTimer.unref?.();
+
     await Promise.allSettled([
       ...workers.map((w) => w.close()),
       courierQueue.close(),
+      outboundWebhooksQueue.close(),
       maintenanceQueue.close(),
-      redis.quit(),
-      sql.end({ timeout: 5 }),
     ]);
+    closeMailTransporter();
+    await Promise.allSettled([redis.quit(), sql.end({ timeout: 5 })]);
+    clearTimeout(forceTimer);
     process.exit(0);
   };
 
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  process.on("SIGINT", () => void shutdown("SIGINT"));
 }
 
 bootstrapWorker().catch((err) => {

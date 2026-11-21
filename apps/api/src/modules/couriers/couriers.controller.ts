@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   BadRequestException,
   NotFoundException,
@@ -35,6 +36,7 @@ import {
 import { CryptoService } from "../../common/crypto.service";
 import { QueuesService } from "../../common/queues.service";
 import { AuditService } from "../../common/audit.service";
+import { RedisService } from "../../common/redis.service";
 import { CurrentTenant, TenantContext } from "../../common/decorators/current-tenant.decorator";
 import { PublicRoute, RequirePermissions } from "../../common/decorators/permissions.decorator";
 import { assertStoreAllowed, buildStoreScopeCondition } from "../../common/tenant-scope";
@@ -70,6 +72,7 @@ export class CouriersController {
     private readonly crypto: CryptoService,
     private readonly queues: QueuesService,
     private readonly audit: AuditService,
+    private readonly redis: RedisService,
     private readonly adapterRegistry: CourierAdapterRegistry,
   ) {}
 
@@ -582,7 +585,7 @@ export class CouriersController {
     }
     const input = parsed.data;
 
-    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+    const result = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       const [order] = await tx
         .select()
         .from(orders)
@@ -597,6 +600,7 @@ export class CouriersController {
       let nextOrderStatus = order.orderStatus;
       let nextShippingSnapshot = order.shippingSnapshot;
       let description = input.note || "";
+      const wasDelivered = order.orderStatus === "delivered" || order.courierNormalizedStatus === "delivered";
 
       let cogsPatch: Partial<typeof orders.$inferInsert> = {};
       if (input.action === "reattempt") {
@@ -702,8 +706,71 @@ export class CouriersController {
         tx,
       );
 
-      return { success: true, order: updated, status: nextCourierStatus };
+      return {
+        success: true,
+        order: updated,
+        status: nextCourierStatus,
+        _meta: {
+          orderNumber: order.orderNumber,
+          storeId: order.storeId,
+          rawStatus: nextRawStatus,
+          wasDelivered,
+          markedDelivered: input.action === "mark_delivered",
+        },
+      };
     });
+
+    await this.redis.publishTenantEvent({
+      id: tenant.requestId || randomUUID(),
+      workspaceId: tenant.workspaceId,
+      storeId: result._meta.storeId,
+      type: "courier.synced",
+      payload: {
+        orderId,
+        orderNumber: result._meta.orderNumber,
+        status: result._meta.rawStatus,
+        normalized: result.status,
+      },
+      occurredAt: new Date().toISOString(),
+    });
+    await this.redis.publishTenantEvent({
+      id: randomUUID(),
+      workspaceId: tenant.workspaceId,
+      storeId: result._meta.storeId,
+      type: "order.updated",
+      payload: { orderId, status: result.order.orderStatus },
+      occurredAt: new Date().toISOString(),
+    });
+
+    if (result._meta.markedDelivered) {
+      await this.redis.publishTenantEvent({
+        id: randomUUID(),
+        workspaceId: tenant.workspaceId,
+        storeId: result._meta.storeId,
+        type: "inventory.updated",
+        payload: { orderId, reason: "shipment_delivered" },
+        occurredAt: new Date().toISOString(),
+      });
+      if (!result._meta.wasDelivered) {
+        await this.queues.safeEnqueue(
+          this.queues.outboundWebhooks,
+          "order.delivered",
+          {
+            workspaceId: tenant.workspaceId,
+            hookName: "onOrderDelivered",
+            eventId: `ord-delivered-${orderId}`,
+            payload: {
+              orderId,
+              orderNumber: result._meta.orderNumber,
+              status: result._meta.rawStatus,
+            },
+          },
+          { jobId: `ord-delivered-${orderId}` },
+        );
+      }
+    }
+
+    return { success: true, order: result.order, status: result.status };
   }
 
   /**
@@ -776,9 +843,19 @@ export class CouriersController {
       }
     }
 
-    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+    const opResult = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       let synced = 0;
       const failed: Array<{ orderId: string; orderNumber: string; error: string }> = [];
+      const emittedEvents: Array<{
+        orderId: string;
+        storeId: string;
+        orderNumber: string;
+        rawStatus: string;
+        normalizedStatus: string;
+        statusChanged: boolean;
+        newlyDelivered: boolean;
+        stockDeducted: boolean;
+      }> = [];
 
       for (const item of trackResults) {
         const { order, track, error } = item;
@@ -795,6 +872,9 @@ export class CouriersController {
         const now = new Date();
         const statusChanged =
           track.rawStatus !== order.courierRawStatus || track.normalizedStatus !== order.courierNormalizedStatus;
+        const cancelled = isCancelledOrderStatus(order.orderStatus);
+        const wasDelivered = order.orderStatus === "delivered" || order.courierNormalizedStatus === "delivered";
+        let stockDeducted = false;
 
         const patch: Partial<typeof orders.$inferInsert> = {
           courierRawStatus: track.rawStatus,
@@ -804,25 +884,25 @@ export class CouriersController {
           updatedAt: now,
         };
 
-        if (track.normalizedStatus === "delivered" && !isCancelledOrderStatus(order.orderStatus)) {
+        if (track.normalizedStatus === "delivered" && !cancelled) {
           patch.orderStatus = "delivered";
           patch.fulfillmentStatus = "fulfilled";
           if (!order.deliveredAt) {
             patch.deliveredAt = now;
           }
           const lines = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
-          await this.fulfillOrderStockInTx(
-            tx,
-            tenant.workspaceId,
-            tenant.userId,
-            order,
-            lines.map((li) => ({ item: li, fulfillQty: Math.max(0, li.quantity - li.qtyFulfilled) })),
-          );
+          const unfulfilled = lines
+            .map((li) => ({ item: li, fulfillQty: Math.max(0, li.quantity - li.qtyFulfilled) }))
+            .filter((entry) => entry.fulfillQty > 0);
+          if (unfulfilled.length > 0) {
+            await this.fulfillOrderStockInTx(tx, tenant.workspaceId, tenant.userId, order, unfulfilled);
+            stockDeducted = true;
+          }
           if (order.cogsSnapshotMinor === null || order.cogsSnapshotMinor === undefined) {
             patch.cogsSnapshotMinor = lines.reduce((s, li) => s + li.unitCostMinor * li.quantity, 0);
             patch.cogsSnapshotAt = now;
           }
-        } else if (track.normalizedStatus === "returned" && !order.returnedAt) {
+        } else if (track.normalizedStatus === "returned" && !cancelled && !order.returnedAt) {
           patch.orderStatus = "returned";
           patch.returnedAt = now;
         }
@@ -856,12 +936,68 @@ export class CouriersController {
             occurredAt: now,
           });
         }
+        emittedEvents.push({
+          orderId: order.id,
+          storeId: order.storeId,
+          orderNumber: order.orderNumber,
+          rawStatus: track.rawStatus,
+          normalizedStatus: track.normalizedStatus,
+          statusChanged,
+          newlyDelivered: track.normalizedStatus === "delivered" && !cancelled && !wasDelivered,
+          stockDeducted,
+        });
         synced += 1;
       }
 
       const payload = await this.fetchOperationsPayload(tx, tenant);
-      return { success: true, synced, failed, ...payload };
+      return { response: { success: true, synced, failed, ...payload }, emittedEvents };
     });
+
+    for (const evt of opResult.emittedEvents) {
+      await this.redis.publishTenantEvent({
+        id: randomUUID(),
+        workspaceId: tenant.workspaceId,
+        storeId: evt.storeId,
+        type: "courier.synced",
+        payload: {
+          orderId: evt.orderId,
+          orderNumber: evt.orderNumber,
+          status: evt.rawStatus,
+          normalized: evt.normalizedStatus,
+          statusChanged: evt.statusChanged,
+        },
+        occurredAt: new Date().toISOString(),
+      });
+      if (evt.stockDeducted) {
+        await this.redis.publishTenantEvent({
+          id: randomUUID(),
+          workspaceId: tenant.workspaceId,
+          storeId: evt.storeId,
+          type: "inventory.updated",
+          payload: { orderId: evt.orderId, reason: "courier_delivered" },
+          occurredAt: new Date().toISOString(),
+        });
+      }
+      if (evt.newlyDelivered) {
+        await this.queues.safeEnqueue(
+          this.queues.outboundWebhooks,
+          "order.delivered",
+          {
+            workspaceId: tenant.workspaceId,
+            hookName: "onOrderDelivered",
+            eventId: `ord-delivered-${evt.orderId}`,
+            payload: {
+              orderId: evt.orderId,
+              orderNumber: evt.orderNumber,
+              status: evt.rawStatus,
+            },
+          },
+          { jobId: `ord-delivered-${evt.orderId}` },
+        );
+      }
+    }
+
+    return opResult.response;
   }
 
   @Post("couriers/sync")
@@ -997,7 +1133,7 @@ export class CouriersController {
     );
 
     // 3. Persist fulfillment, deduct inventory stock for booked quantities, and record shipment event
-    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+    const booked = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       const currentLines = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
       const [createdFulfillment] = await tx
         .insert(orderFulfillments)
@@ -1096,14 +1232,44 @@ export class CouriersController {
       );
 
       return {
-        success: true,
-        booking,
-        orderRef: order.orderNumber,
-        trackingNumber: booking.trackingNumber,
-        courierStatus: booking.rawStatus,
-        courierBooked: true,
+        response: {
+          success: true,
+          booking,
+          orderRef: order.orderNumber,
+          trackingNumber: booking.trackingNumber,
+          courierStatus: booking.rawStatus,
+          courierBooked: true,
+        },
+        stockDeducted: itemsToFulfill.length > 0,
       };
     });
+
+    await this.redis.publishTenantEvent({
+      id: tenant.requestId || randomUUID(),
+      workspaceId: tenant.workspaceId,
+      storeId: order.storeId,
+      type: "courier.synced",
+      payload: {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        trackingNumber: booking.trackingNumber,
+        status: booking.rawStatus,
+        normalized: booking.normalizedStatus,
+      },
+      occurredAt: new Date().toISOString(),
+    });
+    if (booked.stockDeducted) {
+      await this.redis.publishTenantEvent({
+        id: randomUUID(),
+        workspaceId: tenant.workspaceId,
+        storeId: order.storeId,
+        type: "inventory.updated",
+        payload: { orderId: order.id, reason: "courier_booked" },
+        occurredAt: new Date().toISOString(),
+      });
+    }
+
+    return booked.response;
   }
 
   @Get("couriers/:provider/cities")
@@ -1201,7 +1367,7 @@ export class CouriersController {
     const rawStatus = String(payload?.status || payload?.transactionStatus || "").trim();
     if (tracking && rawStatus) {
       const normalized = normalizeCourierStatusText(rawStatus, true);
-      await this.dbService.withTenant(account.workspaceId, async (tx) => {
+      const webhookEvents = await this.dbService.withTenant(account.workspaceId, async (tx) => {
         const matchedOrders = await tx
           .select()
           .from(orders)
@@ -1213,9 +1379,21 @@ export class CouriersController {
           );
 
         const now = new Date();
+        const emitted: Array<{
+          orderId: string;
+          storeId: string;
+          orderNumber: string;
+          statusChanged: boolean;
+          newlyDelivered: boolean;
+          stockDeducted: boolean;
+        }> = [];
+
         for (const order of matchedOrders) {
           const statusChanged =
             rawStatus !== order.courierRawStatus || normalized !== order.courierNormalizedStatus;
+          const cancelled = isCancelledOrderStatus(order.orderStatus);
+          const wasDelivered = order.orderStatus === "delivered" || order.courierNormalizedStatus === "delivered";
+          let stockDeducted = false;
 
           const patch: Partial<typeof orders.$inferInsert> = {
             courierRawStatus: rawStatus,
@@ -1224,25 +1402,25 @@ export class CouriersController {
             updatedAt: now,
           };
 
-          if (normalized === "delivered" && !isCancelledOrderStatus(order.orderStatus)) {
+          if (normalized === "delivered" && !cancelled) {
             patch.orderStatus = "delivered";
             patch.fulfillmentStatus = "fulfilled";
             if (!order.deliveredAt) {
               patch.deliveredAt = now;
             }
             const lines = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
-            await this.fulfillOrderStockInTx(
-              tx,
-              account.workspaceId,
-              null,
-              order,
-              lines.map((li) => ({ item: li, fulfillQty: Math.max(0, li.quantity - li.qtyFulfilled) })),
-            );
+            const unfulfilled = lines
+              .map((li) => ({ item: li, fulfillQty: Math.max(0, li.quantity - li.qtyFulfilled) }))
+              .filter((entry) => entry.fulfillQty > 0);
+            if (unfulfilled.length > 0) {
+              await this.fulfillOrderStockInTx(tx, account.workspaceId, null, order, unfulfilled);
+              stockDeducted = true;
+            }
             if (order.cogsSnapshotMinor === null || order.cogsSnapshotMinor === undefined) {
               patch.cogsSnapshotMinor = lines.reduce((s, li) => s + li.unitCostMinor * li.quantity, 0);
               patch.cogsSnapshotAt = now;
             }
-          } else if (normalized === "returned" && !order.returnedAt) {
+          } else if (normalized === "returned" && !cancelled && !order.returnedAt) {
             patch.orderStatus = "returned";
             patch.returnedAt = now;
           }
@@ -1275,8 +1453,64 @@ export class CouriersController {
               occurredAt: now,
             });
           }
+
+          emitted.push({
+            orderId: order.id,
+            storeId: order.storeId,
+            orderNumber: order.orderNumber,
+            statusChanged,
+            newlyDelivered: normalized === "delivered" && !cancelled && !wasDelivered,
+            stockDeducted,
+          });
         }
+        return emitted;
       });
+
+      for (const evt of webhookEvents) {
+        await this.redis.publishTenantEvent({
+          id: randomUUID(),
+          workspaceId: account.workspaceId,
+          storeId: evt.storeId,
+          type: "courier.synced",
+          payload: {
+            orderId: evt.orderId,
+            orderNumber: evt.orderNumber,
+            trackingNumber: tracking,
+            status: rawStatus,
+            normalized,
+            statusChanged: evt.statusChanged,
+          },
+          occurredAt: new Date().toISOString(),
+        });
+        if (evt.stockDeducted) {
+          await this.redis.publishTenantEvent({
+            id: randomUUID(),
+            workspaceId: account.workspaceId,
+            storeId: evt.storeId,
+            type: "inventory.updated",
+            payload: { orderId: evt.orderId, reason: "courier_webhook_delivered" },
+            occurredAt: new Date().toISOString(),
+          });
+        }
+        if (evt.newlyDelivered) {
+          await this.queues.safeEnqueue(
+            this.queues.outboundWebhooks,
+            "order.delivered",
+            {
+              workspaceId: account.workspaceId,
+              hookName: "onOrderDelivered",
+              eventId: `ord-delivered-${evt.orderId}`,
+              payload: {
+                orderId: evt.orderId,
+                orderNumber: evt.orderNumber,
+                trackingNumber: tracking,
+                status: rawStatus,
+              },
+            },
+            { jobId: `ord-delivered-${evt.orderId}` },
+          );
+        }
+      }
     }
 
     return { accepted: true, provider, tracking };

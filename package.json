@@ -20,7 +20,7 @@
     "db:migrate": "npm run db:migrate --workspace=@commerce-os/api",
     "db:seed": "npm run db:seed --workspace=@commerce-os/api",
     "db:migrate-legacy": "npm run db:migrate-legacy --workspace=@commerce-os/api",
-    "test": "npm run test --workspace=@commerce-os/shared && npm run test --workspace=@commerce-os/api"
+    "test": "npm run test --workspace=@commerce-os/shared && npm run test --workspace=@commerce-os/api && npm run test --workspace=@commerce-os/worker"
   },
   "engines": {
     "node": ">=20.0.0"

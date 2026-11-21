@@ -5,8 +5,7 @@ import { CurrentTenant, TenantContext } from "../../common/decorators/current-te
 
 /**
  * Authenticated Server-Sent Events (SSE) realtime stream scoped strictly to the
- * authenticated user's active workspace via Redis Pub/Sub.
- * Replaces legacy 30s and 45s client-side `setInterval` polling loops!
+ * authenticated user's active workspace, optional store scope, and optional userId via Redis Pub/Sub.
  */
 @Controller("api/v1/stream")
 export class RealtimeController {
@@ -24,8 +23,17 @@ export class RealtimeController {
       "X-Accel-Buffering": "no",
     });
 
+    const writeSafe = (chunk: string) => {
+      if (reply.raw.destroyed || reply.raw.writableEnded) return;
+      try {
+        reply.raw.write(chunk);
+      } catch {
+        // Client disconnected mid-write
+      }
+    };
+
     const writeEvent = (event: string, data: unknown) => {
-      reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      writeSafe(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
     writeEvent("connected", {
@@ -35,6 +43,7 @@ export class RealtimeController {
     });
 
     const unsubscribe = await this.redis.subscribeTenantEvents(tenant.workspaceId, (evt) => {
+      if (evt.userId && evt.userId !== tenant.userId) return;
       if (evt.storeId) {
         if (tenant.storeId && evt.storeId !== tenant.storeId) return;
         if (tenant.allowedStoreIds && !tenant.allowedStoreIds.includes(evt.storeId)) return;
@@ -43,15 +52,25 @@ export class RealtimeController {
     });
 
     const heartbeat = setInterval(() => {
-      reply.raw.write(`: heartbeat ${Date.now()}\n\n`);
+      writeSafe(`: heartbeat ${Date.now()}\n\n`);
     }, 25000);
+    heartbeat.unref?.();
 
+    let cleanedUp = false;
     await new Promise<void>((resolve) => {
-      reply.raw.on("close", async () => {
+      const cleanup = async () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
         clearInterval(heartbeat);
         await unsubscribe();
         resolve();
-      });
+      };
+      if (reply.raw.destroyed || reply.raw.writableEnded) {
+        void cleanup();
+        return;
+      }
+      reply.raw.on("close", cleanup);
+      reply.raw.on("error", cleanup);
     });
   }
 }

@@ -1071,21 +1071,32 @@ export class OrdersController {
         tx,
       );
 
-      await this.queues.safeEnqueue(this.queues.outboundWebhooks, "order.created", {
-        workspaceId: tenant.workspaceId,
-        hookName: "onOrderCreated",
-        payload: { orderId: order.id, orderNumber, total: fromMinorUnits(totalMinor, cur), currency: cur },
-      });
+      await this.queues.safeEnqueue(
+        this.queues.outboundWebhooks,
+        "order.created",
+        {
+          workspaceId: tenant.workspaceId,
+          hookName: "onOrderCreated",
+          eventId: `ord-created-${order.id}`,
+          payload: { orderId: order.id, orderNumber, total: fromMinorUnits(totalMinor, cur), currency: cur },
+        },
+        { jobId: `ord-created-${order.id}` },
+      );
 
       if (cleanEmail) {
-        await this.queues.safeEnqueue(this.queues.notifications, "order.confirmation", {
-          workspaceId: tenant.workspaceId,
-          workspaceName: tenant.workspaceName,
-          to: cleanEmail,
-          orderNumber,
-          customerName: customerInput.name,
-          totalFormatted: `${cur} ${fromMinorUnits(totalMinor, cur).toLocaleString()}`,
-        });
+        await this.queues.safeEnqueue(
+          this.queues.notifications,
+          "order.confirmation",
+          {
+            workspaceId: tenant.workspaceId,
+            workspaceName: tenant.workspaceName,
+            to: cleanEmail,
+            orderNumber,
+            customerName: customerInput.name,
+            totalFormatted: `${cur} ${fromMinorUnits(totalMinor, cur).toLocaleString()}`,
+          },
+          { jobId: `ord-confirm-${order.id}` },
+        );
       }
 
       await this.redis.publishTenantEvent({
@@ -1649,6 +1660,45 @@ export class OrdersController {
         occurredAt: new Date().toISOString(),
       });
 
+      const wasDelivered = isDeliveredOrderStatus(existing.orderStatus, existing.courierNormalizedStatus);
+      const isNowDelivered = isDeliveredOrderStatus(updated.orderStatus, updated.courierNormalizedStatus);
+      if (isNowDelivered && !wasDelivered) {
+        await this.queues.safeEnqueue(
+          this.queues.outboundWebhooks,
+          "order.delivered",
+          {
+            workspaceId: tenant.workspaceId,
+            hookName: "onOrderDelivered",
+            eventId: `ord-delivered-${existing.id}`,
+            payload: {
+              orderId: existing.id,
+              orderNumber: existing.orderNumber,
+              status: updated.orderStatus,
+              total: fromMinorUnits(updated.totalMinor, cur),
+              currency: cur,
+            },
+          },
+          { jobId: `ord-delivered-${existing.id}` },
+        );
+      } else if (updated.orderStatus === "cancelled" && !isCancelledOrderStatus(existing.orderStatus)) {
+        await this.queues.safeEnqueue(
+          this.queues.outboundWebhooks,
+          "order.cancelled",
+          {
+            workspaceId: tenant.workspaceId,
+            hookName: "onOrderCancelled",
+            eventId: `ord-cancelled-${existing.id}`,
+            payload: {
+              orderId: existing.id,
+              orderNumber: existing.orderNumber,
+              status: "cancelled",
+              reason: updated.cancelReason || "",
+            },
+          },
+          { jobId: `ord-cancelled-${existing.id}` },
+        );
+      }
+
       const serialized = this.serializeOrder(updated, refreshedItems, latestRet);
       return {
         success: true,
@@ -1733,6 +1783,23 @@ export class OrdersController {
         payload: { orderId: existing.id, status: "cancelled" },
         occurredAt: now.toISOString(),
       });
+
+      await this.queues.safeEnqueue(
+        this.queues.outboundWebhooks,
+        "order.cancelled",
+        {
+          workspaceId: tenant.workspaceId,
+          hookName: "onOrderCancelled",
+          eventId: `ord-cancelled-${existing.id}`,
+          payload: {
+            orderId: existing.id,
+            orderNumber: existing.orderNumber,
+            status: "cancelled",
+            reason: updated.cancelReason || "",
+          },
+        },
+        { jobId: `ord-cancelled-${existing.id}` },
+      );
 
       return { success: true, cancelled: true, releasedUnits, order: this.serializeOrder(updated, items, null) };
     });
