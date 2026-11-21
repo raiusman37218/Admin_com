@@ -5,10 +5,18 @@ import { SESSION_COOKIE_NAME } from "./auth-tenant.guard";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+function extractOriginFromReferer(referer: string): string {
+  try {
+    return new URL(referer).origin.replace(/\/$/, "");
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Verifies Origin / Sec-Fetch-Site headers on cookie-authenticated state-changing
- * requests to stop cross-site request forgery (CSRF). Webhook & Bearer API key
- * requests bypass CSRF because they do not rely on ambient browser cookies.
+ * Fail-closed CSRF verification for cookie-authenticated state-changing requests.
+ * Only verified `Bearer cos_...` API key requests and HMAC-signed webhook endpoints
+ * bypass CSRF because they do not rely on ambient browser cookies.
  */
 @Injectable()
 export class CsrfGuard implements CanActivate {
@@ -28,8 +36,12 @@ export class CsrfGuard implements CanActivate {
     >();
 
     if (SAFE_METHODS.has(req.method.toUpperCase())) return true;
-    if (req.url.startsWith("/api/v1/webhooks/")) return true;
-    if (String(req.headers.authorization || "").startsWith("Bearer ")) return true;
+    const pathOnly = String(req.url || "").split("?")[0];
+    if (pathOnly.startsWith("/api/v1/webhooks/")) return true;
+
+    const authHeader = String(req.headers.authorization || "").trim();
+    if (authHeader.startsWith("Bearer cos_")) return true;
+
     if (!req.cookies?.[SESSION_COOKIE_NAME]) return true;
 
     const secFetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
@@ -38,10 +50,26 @@ export class CsrfGuard implements CanActivate {
     }
 
     const origin = String(req.headers.origin || "").replace(/\/$/, "");
-    if (origin && !this.allowedOrigins.has(origin)) {
-      throw new ForbiddenException(`Origin ${origin} is not allowed.`);
+    if (origin) {
+      if (!this.allowedOrigins.has(origin)) {
+        throw new ForbiddenException(`Origin ${origin} is not allowed.`);
+      }
+      return true;
     }
 
-    return true;
+    const refererOrigin = extractOriginFromReferer(String(req.headers.referer || ""));
+    if (refererOrigin) {
+      if (!this.allowedOrigins.has(refererOrigin)) {
+        throw new ForbiddenException(`Referer origin ${refererOrigin} is not allowed.`);
+      }
+      return true;
+    }
+
+    // Reject if Sec-Fetch-Site is same-site (untrusted sibling subdomain) or completely absent
+    if (secFetchSite === "same-origin" || secFetchSite === "none") {
+      return true;
+    }
+
+    throw new ForbiddenException("Missing Origin or Sec-Fetch-Site header on state-changing request (CSRF).");
   }
 }

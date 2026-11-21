@@ -7,6 +7,7 @@ import { CryptoService } from "../../common/crypto.service";
 import { QueuesService } from "../../common/queues.service";
 import { CurrentTenant, TenantContext } from "../../common/decorators/current-tenant.decorator";
 import { RequirePermissions } from "../../common/decorators/permissions.decorator";
+import { buildStoreScopeCondition } from "../../common/tenant-scope";
 
 const BUILTIN_AUTOMATION_PLUGINS = [
   {
@@ -175,7 +176,7 @@ export class PluginsAndEventsController {
 
           if (targetUrl) {
             try {
-              this.crypto.assertSafeExternalUrl(targetUrl);
+              await this.crypto.assertSafeExternalUrlAsync(targetUrl);
               const res = await fetch(targetUrl, {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "X-CommerceOS-Event": hookName },
@@ -185,6 +186,7 @@ export class PluginsAndEventsController {
                   workspaceId: tenant.workspaceId,
                   timestamp: new Date().toISOString(),
                 }),
+                redirect: "manual",
                 signal: AbortSignal.timeout(8000),
               });
               httpStatus = res.status;
@@ -218,7 +220,7 @@ export class PluginsAndEventsController {
     ).trim();
 
     if (rawWebhookUrl) {
-      this.crypto.assertSafeExternalUrl(rawWebhookUrl);
+      await this.crypto.assertSafeExternalUrlAsync(rawWebhookUrl);
     }
 
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
@@ -302,17 +304,23 @@ export class PluginsAndEventsController {
     const since = new Date(Date.now() - days * 86400000);
 
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const pixelScope = buildStoreScopeCondition(pixelEvents.workspaceId, pixelEvents.storeId, tenant);
       const [rows, storeRows] = await Promise.all([
         tx
           .select()
           .from(pixelEvents)
-          .where(and(eq(pixelEvents.workspaceId, tenant.workspaceId), gte(pixelEvents.createdAt, since)))
+          .where(and(pixelScope, gte(pixelEvents.createdAt, since)))
           .orderBy(desc(pixelEvents.createdAt))
           .limit(250),
         tx.select().from(stores).where(eq(stores.workspaceId, tenant.workspaceId)),
       ]);
 
-      const activeStore = tenant.storeId ? storeRows.find((s) => s.id === tenant.storeId) : storeRows[0];
+      const visibleStores = tenant.allowedStoreIds
+        ? storeRows.filter((s) => tenant.allowedStoreIds!.includes(s.id))
+        : storeRows;
+      const activeStore = tenant.storeId
+        ? visibleStores.find((s) => s.id === tenant.storeId)
+        : visibleStores[0];
       const domainSettings = ((activeStore?.settings || {}) as Record<string, unknown>).domainSettings as
         | Record<string, unknown>
         | undefined;

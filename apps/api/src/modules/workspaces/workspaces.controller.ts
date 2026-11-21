@@ -4,15 +4,21 @@ import {
   ConflictException,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   Patch,
   Post,
   Query,
 } from "@nestjs/common";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { z } from "zod";
-import { normalizePermissions, PERMISSIONS, SYSTEM_ROLE_DEFAULTS } from "@commerce-os/shared";
+import {
+  hasPermission,
+  normalizePermissions,
+  PERMISSIONS,
+  SYSTEM_ROLE_DEFAULTS,
+} from "@commerce-os/shared";
 import { getEnv } from "../../config/env";
 import { DatabaseService } from "../../db";
 import {
@@ -100,6 +106,9 @@ export class WorkspacesController {
 
   @Post("workspaces")
   async createWorkspace(@CurrentTenant() tenant: TenantContext, @Body() rawBody: unknown) {
+    if (!tenant.sessionId) {
+      throw new ForbiddenException("Workspace creation requires an interactive browser session.");
+    }
     const input = CreateWorkspaceSchema.parse(rawBody);
     const currency = input.defaultCurrency.toUpperCase();
 
@@ -157,15 +166,49 @@ export class WorkspacesController {
         isDefault: true,
       });
 
-      await tx.insert(financeAccounts).values({
-        workspaceId: ws.id,
-        slug: "operating_bank",
-        name: "Operating Bank Account",
-        kind: "bank",
-        currencyCode: currency,
-        sortOrder: 1,
-      });
+      await tx.insert(financeAccounts).values([
+        {
+          workspaceId: ws.id,
+          slug: "operating_bank",
+          name: "Operating Bank Account",
+          kind: "bank",
+          currencyCode: currency,
+          sortOrder: 1,
+        },
+        {
+          workspaceId: ws.id,
+          slug: "cod_receivables",
+          name: "Courier / COD Wallet",
+          kind: "courier_wallet",
+          currencyCode: currency,
+          sortOrder: 2,
+        },
+        {
+          workspaceId: ws.id,
+          slug: "cash_on_hand",
+          name: "Cash on Hand",
+          kind: "cash",
+          currencyCode: currency,
+          sortOrder: 3,
+        },
+      ]);
       await tx.insert(financeSettings).values({ workspaceId: ws.id });
+
+      await this.audit.log(
+        {
+          workspaceId: ws.id,
+          storeId: store.id,
+          actorId: tenant.userId,
+          actorRole: "owner",
+          action: "workspace.created",
+          entityType: "workspace",
+          entityId: ws.id,
+          newValue: { name: ws.name, defaultCurrency: currency },
+          requestId: tenant.requestId,
+          ipAddress: tenant.ipAddress,
+        },
+        tx,
+      );
 
       return { success: true, workspace: ws, store };
     });
@@ -338,9 +381,13 @@ export class WorkspacesController {
   @RequirePermissions("settings:read")
   async getSettings(@CurrentTenant() tenant: TenantContext) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
-      const [store] = tenant.storeId
-        ? await tx.select().from(stores).where(eq(stores.id, tenant.storeId)).limit(1)
-        : await tx.select().from(stores).where(eq(stores.workspaceId, tenant.workspaceId)).limit(1);
+      const allStores = await tx.select().from(stores).where(eq(stores.workspaceId, tenant.workspaceId));
+      const allowedStores = tenant.allowedStoreIds
+        ? allStores.filter((s) => tenant.allowedStoreIds!.includes(s.id))
+        : allStores;
+      const store = tenant.storeId
+        ? allowedStores.find((s) => s.id === tenant.storeId)
+        : allowedStores[0];
       return {
         success: true,
         settings: store?.settings || {},
@@ -356,11 +403,16 @@ export class WorkspacesController {
     @Body() body: { settings?: Record<string, unknown> },
   ) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
-      const [store] = tenant.storeId
-        ? await tx.select().from(stores).where(eq(stores.id, tenant.storeId)).limit(1)
-        : await tx.select().from(stores).where(eq(stores.workspaceId, tenant.workspaceId)).limit(1);
+      const allStores = await tx.select().from(stores).where(eq(stores.workspaceId, tenant.workspaceId));
+      const allowedStores = tenant.allowedStoreIds
+        ? allStores.filter((s) => tenant.allowedStoreIds!.includes(s.id))
+        : allStores;
+      const store = tenant.storeId
+        ? allowedStores.find((s) => s.id === tenant.storeId)
+        : allowedStores[0];
 
-      if (!store) throw new BadRequestException("No active store found.");
+      if (!store) throw new BadRequestException("No accessible active store found.");
+      assertStoreAllowed(tenant, store.id);
 
       const nextSettings = { ...(store.settings || {}), ...(body.settings || {}) };
       // Never store plaintext Meta CAPI token inside unencrypted settings
@@ -615,6 +667,50 @@ export class WorkspacesController {
           .limit(1);
       }
       if (!roleRow) throw new BadRequestException("Role not found.");
+      if (
+        (roleRow.slug === "owner" || roleRow.slug === "super_admin") &&
+        tenant.roleSlug !== "owner" &&
+        !tenant.isPlatformSuperAdmin
+      ) {
+        throw new ForbiddenException("Only workspace owners can invite another owner.");
+      }
+
+      const [sub] = await tx
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.workspaceId, tenant.workspaceId))
+        .limit(1);
+      const currentMembers = await tx
+        .select({ id: workspaceMembers.id })
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, tenant.workspaceId),
+            eq(workspaceMembers.status, "active"),
+          ),
+        );
+      if (sub && currentMembers.length >= sub.maxMembers) {
+        throw new BadRequestException(
+          `Your current plan allows up to ${sub.maxMembers} active team members.`,
+        );
+      }
+
+      let validStoreIds: string[] = [];
+      if (Array.isArray(body.storeIds) && body.storeIds.length > 0) {
+        const wsStores = await tx
+          .select({ id: stores.id })
+          .from(stores)
+          .where(
+            and(
+              eq(stores.workspaceId, tenant.workspaceId),
+              inArray(stores.id, body.storeIds),
+            ),
+          );
+        validStoreIds = wsStores.map((s) => s.id);
+        for (const sid of validStoreIds) {
+          assertStoreAllowed(tenant, sid);
+        }
+      }
 
       const { raw, hash } = this.crypto.generateToken(24);
       const expiresAt = new Date(Date.now() + 7 * 86400 * 1000);
@@ -625,7 +721,7 @@ export class WorkspacesController {
           email,
           name: String(body.name || "").trim().slice(0, 100),
           roleId: roleRow.id,
-          storeIds: Array.isArray(body.storeIds) ? body.storeIds : [],
+          storeIds: validStoreIds,
           permissions: Array.isArray(body.permissions) ? normalizePermissions(body.permissions) : [],
           tokenHash: hash,
           status: "pending",
@@ -637,7 +733,11 @@ export class WorkspacesController {
       const inviteUrl = `${env.APP_BASE_URL.replace(/\/$/, "")}/invite/${raw}`;
 
       await this.queues.safeEnqueue(this.queues.notifications, "team-invitation-email", {
+        template: "team_invitation",
         workspaceId: tenant.workspaceId,
+        workspaceName: tenant.workspaceName,
+        inviteUrl,
+        roleName: roleRow.name,
         to: email,
         subject: `You are invited to join ${tenant.workspaceName} on CommerceOS`,
         text: `Open this link to accept your invitation (expires in 7 days): ${inviteUrl}`,
@@ -858,24 +958,60 @@ export class WorkspacesController {
 
       if (!member) throw new BadRequestException("Team member not found.");
 
+      const [currentMemberRole] = await tx
+        .select()
+        .from(roles)
+        .where(eq(roles.id, member.roleId))
+        .limit(1);
+
       const memberPatch: Partial<typeof workspaceMembers.$inferInsert> = {};
 
       if (body.status) {
         const nextStatus = body.status.toLowerCase() === "disabled" ? "disabled" : "active";
+        if (nextStatus === "disabled" && currentMemberRole?.slug === "owner") {
+          const activeOwners = await tx
+            .select({ id: workspaceMembers.id })
+            .from(workspaceMembers)
+            .innerJoin(roles, eq(workspaceMembers.roleId, roles.id))
+            .where(
+              and(
+                eq(workspaceMembers.workspaceId, tenant.workspaceId),
+                eq(workspaceMembers.status, "active"),
+                eq(roles.slug, "owner"),
+              ),
+            );
+          if (activeOwners.length <= 1) {
+            throw new BadRequestException("Cannot disable the last active owner of the workspace.");
+          }
+        }
         memberPatch.status = nextStatus;
 
-        // Instant session revocation when disabling a member!
+        // Scope session revocation strictly to sessions active in THIS workspace (never cross-workspace!)
         if (nextStatus === "disabled") {
           await tx
             .update(sessions)
             .set({ revokedAt: new Date() })
-            .where(eq(sessions.userId, member.userId));
+            .where(
+              and(
+                eq(sessions.userId, member.userId),
+                eq(sessions.activeWorkspaceId, tenant.workspaceId),
+                isNull(sessions.revokedAt),
+              ),
+            );
         }
       }
 
       // Role & custom permissions update (BUG-07 fix)
       const requestedRoleSlug = (body.roleSlug || body.role || "").trim().toLowerCase();
       if (requestedRoleSlug || Array.isArray(body.permissions)) {
+        if (
+          (requestedRoleSlug === "owner" || requestedRoleSlug === "super_admin") &&
+          tenant.roleSlug !== "owner" &&
+          !tenant.isPlatformSuperAdmin
+        ) {
+          throw new ForbiddenException("Only workspace owners can assign the owner role.");
+        }
+
         let nextRoleId = member.roleId;
 
         if (requestedRoleSlug) {
@@ -928,12 +1064,23 @@ export class WorkspacesController {
           .where(eq(workspaceMembers.id, member.id));
       }
 
-      // Store scoping update (replace store_members mappings)
+      // Store scoping update (validate all storeIds belong to this workspace before replacing)
       if (Array.isArray(body.storeIds)) {
-        await tx.delete(storeMembers).where(eq(storeMembers.workspaceMemberId, member.id));
+        let validStoreIds: string[] = [];
         if (body.storeIds.length > 0) {
+          const wsStores = await tx
+            .select({ id: stores.id })
+            .from(stores)
+            .where(and(eq(stores.workspaceId, tenant.workspaceId), inArray(stores.id, body.storeIds)));
+          validStoreIds = wsStores.map((s) => s.id);
+          for (const sid of validStoreIds) {
+            assertStoreAllowed(tenant, sid);
+          }
+        }
+        await tx.delete(storeMembers).where(eq(storeMembers.workspaceMemberId, member.id));
+        if (validStoreIds.length > 0) {
           await tx.insert(storeMembers).values(
-            body.storeIds.map((storeId) => ({
+            validStoreIds.map((storeId) => ({
               workspaceId: tenant.workspaceId,
               storeId,
               workspaceMemberId: member.id,
@@ -942,19 +1089,8 @@ export class WorkspacesController {
         }
       }
 
-      if (body.password && body.password.length >= 10) {
-        await tx
-          .update(users)
-          .set({ passwordHash: this.crypto.hashPassword(body.password) })
-          .where(eq(users.id, member.userId));
-      }
-
-      if (body.name) {
-        await tx
-          .update(users)
-          .set({ name: body.name.trim().slice(0, 100) })
-          .where(eq(users.id, member.userId));
-      }
+      // SECURITY (SEC-04): Workspace admins must NOT overwrite another user's global password or profile
+      // across workspaces. Users manage their own password via /security/change-password or /auth/forgot-password.
 
       await this.audit.log(
         {
@@ -1014,8 +1150,37 @@ export class WorkspacesController {
       if (member.userId === tenant.userId) {
         throw new BadRequestException("You cannot remove yourself from the workspace.");
       }
+
+      const [memberRole] = await tx.select().from(roles).where(eq(roles.id, member.roleId)).limit(1);
+      if (memberRole?.slug === "owner") {
+        const activeOwners = await tx
+          .select({ id: workspaceMembers.id })
+          .from(workspaceMembers)
+          .innerJoin(roles, eq(workspaceMembers.roleId, roles.id))
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, tenant.workspaceId),
+              eq(workspaceMembers.status, "active"),
+              eq(roles.slug, "owner"),
+            ),
+          );
+        if (activeOwners.length <= 1) {
+          throw new BadRequestException("Cannot remove the last active owner of the workspace.");
+        }
+      }
+
       await tx.delete(workspaceMembers).where(eq(workspaceMembers.id, member.id));
-      await tx.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.userId, member.userId));
+      // Scope session revocation strictly to sessions active in THIS workspace
+      await tx
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(sessions.userId, member.userId),
+            eq(sessions.activeWorkspaceId, tenant.workspaceId),
+            isNull(sessions.revokedAt),
+          ),
+        );
       await this.audit.log(
         {
           workspaceId: tenant.workspaceId,
@@ -1039,6 +1204,11 @@ export class WorkspacesController {
   @RequirePermissions("integrations:read")
   async listApiKeys(@CurrentTenant() tenant: TenantContext) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const storeFilter = tenant.storeId
+        ? or(eq(apiKeys.storeId, tenant.storeId), isNull(apiKeys.storeId))
+        : tenant.allowedStoreIds
+          ? inArray(apiKeys.storeId, tenant.allowedStoreIds)
+          : undefined;
       const rows = await tx
         .select({
           id: apiKeys.id,
@@ -1051,7 +1221,7 @@ export class WorkspacesController {
           createdAt: apiKeys.createdAt,
         })
         .from(apiKeys)
-        .where(and(eq(apiKeys.workspaceId, tenant.workspaceId), isNull(apiKeys.revokedAt)))
+        .where(and(eq(apiKeys.workspaceId, tenant.workspaceId), isNull(apiKeys.revokedAt), storeFilter))
         .orderBy(desc(apiKeys.createdAt));
       return { success: true, apiKeys: rows };
     });
@@ -1061,24 +1231,75 @@ export class WorkspacesController {
   @RequirePermissions("integrations:manage")
   async createApiKey(@CurrentTenant() tenant: TenantContext, @Body() rawBody: unknown) {
     const input = CreateApiKeySchema.parse(rawBody);
-    const { raw, hash } = this.crypto.generateToken(24);
+    const requestedScopes = normalizePermissions(input.scopes);
+
+    // Prevent privilege escalation: caller can only grant scopes they already hold!
+    for (const scope of requestedScopes) {
+      if (
+        !hasPermission(
+          tenant.roleSlug,
+          tenant.permissions,
+          scope,
+          tenant.isPlatformSuperAdmin,
+        )
+      ) {
+        throw new ForbiddenException(
+          `Cannot grant API key scope '${scope}' that your own role does not possess.`,
+        );
+      }
+    }
+
+    const targetStoreId = input.storeId !== undefined ? input.storeId : tenant.storeId;
+    if (tenant.allowedStoreIds && !targetStoreId) {
+      throw new ForbiddenException("Store-restricted members must scope API keys to an assigned store.");
+    }
+    if (targetStoreId) {
+      assertStoreAllowed(tenant, targetStoreId);
+    }
+
+    const { raw } = this.crypto.generateToken(24);
     const fullKey = `cos_live_${raw}`;
     const keyHash = this.crypto.sha256(fullKey);
     const keyPrefix = fullKey.slice(0, 16);
 
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      if (targetStoreId) {
+        const [st] = await tx
+          .select({ id: stores.id })
+          .from(stores)
+          .where(and(eq(stores.id, targetStoreId), eq(stores.workspaceId, tenant.workspaceId)))
+          .limit(1);
+        if (!st) throw new BadRequestException("Target store not found in this workspace.");
+      }
+
       const [created] = await tx
         .insert(apiKeys)
         .values({
           workspaceId: tenant.workspaceId,
-          storeId: input.storeId ?? tenant.storeId,
+          storeId: targetStoreId || null,
           name: input.name,
           keyPrefix,
           keyHash,
-          scopes: normalizePermissions(input.scopes),
+          scopes: requestedScopes,
           createdBy: tenant.userId,
         })
         .returning();
+
+      await this.audit.log(
+        {
+          workspaceId: tenant.workspaceId,
+          storeId: targetStoreId || null,
+          actorId: tenant.userId,
+          actorRole: tenant.roleSlug,
+          action: "api_key.created",
+          entityType: "api_key",
+          entityId: created.id,
+          newValue: { name: created.name, keyPrefix: created.keyPrefix, scopes: created.scopes },
+          requestId: tenant.requestId,
+          ipAddress: tenant.ipAddress,
+        },
+        tx,
+      );
 
       return {
         success: true,
@@ -1097,10 +1318,36 @@ export class WorkspacesController {
   @RequirePermissions("integrations:manage")
   async revokeApiKey(@CurrentTenant() tenant: TenantContext, @Param("id") id: string) {
     await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(apiKeys)
+        .where(and(eq(apiKeys.id, id), eq(apiKeys.workspaceId, tenant.workspaceId)))
+        .limit(1);
+      if (!existing) return;
+      if (existing.storeId) {
+        assertStoreAllowed(tenant, existing.storeId);
+      } else if (tenant.allowedStoreIds) {
+        throw new ForbiddenException("Store-restricted members cannot revoke workspace-wide API keys.");
+      }
       await tx
         .update(apiKeys)
         .set({ revokedAt: new Date() })
         .where(and(eq(apiKeys.id, id), eq(apiKeys.workspaceId, tenant.workspaceId)));
+
+      await this.audit.log(
+        {
+          workspaceId: tenant.workspaceId,
+          storeId: existing.storeId,
+          actorId: tenant.userId,
+          actorRole: tenant.roleSlug,
+          action: "api_key.revoked",
+          entityType: "api_key",
+          entityId: existing.id,
+          requestId: tenant.requestId,
+          ipAddress: tenant.ipAddress,
+        },
+        tx,
+      );
     });
     return { success: true, revoked: true };
   }
@@ -1183,6 +1430,10 @@ export class WorkspacesController {
       return { success: true, orders: [], products: [], customers: [] };
     }
 
+    const canOrders = hasPermission(tenant.roleSlug, tenant.permissions, "orders:read", tenant.isPlatformSuperAdmin);
+    const canProducts = hasPermission(tenant.roleSlug, tenant.permissions, "products:read", tenant.isPlatformSuperAdmin);
+    const canCustomers = hasPermission(tenant.roleSlug, tenant.permissions, "customers:read", tenant.isPlatformSuperAdmin);
+
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       const orderScope = buildStoreScopeCondition(orders.workspaceId, orders.storeId, tenant);
       const prodScope = buildStoreScopeCondition(products.workspaceId, products.storeId, tenant);
@@ -1190,10 +1441,18 @@ export class WorkspacesController {
       const custScope = buildStoreScopeCondition(customers.workspaceId, customers.storeId, tenant);
 
       const [orderRows, prodRows, varRows, custRows] = await Promise.all([
-        tx.select().from(orders).where(orderScope).orderBy(desc(orders.createdAt)).limit(200),
-        tx.select().from(products).where(prodScope).orderBy(desc(products.createdAt)).limit(200),
-        tx.select().from(productVariants).where(varScope).limit(400),
-        tx.select().from(customers).where(custScope).orderBy(desc(customers.updatedAt)).limit(200),
+        canOrders
+          ? tx.select().from(orders).where(orderScope).orderBy(desc(orders.createdAt)).limit(200)
+          : Promise.resolve([]),
+        canProducts
+          ? tx.select().from(products).where(prodScope).orderBy(desc(products.createdAt)).limit(200)
+          : Promise.resolve([]),
+        canProducts
+          ? tx.select().from(productVariants).where(varScope).limit(400)
+          : Promise.resolve([]),
+        canCustomers
+          ? tx.select().from(customers).where(custScope).orderBy(desc(customers.updatedAt)).limit(200)
+          : Promise.resolve([]),
       ]);
 
       const matchingProdIdsFromVariant = new Set(

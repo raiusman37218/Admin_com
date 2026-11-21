@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BadRequestException, Body, Controller, Get, Patch, Post, Query } from "@nestjs/common";
-import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import { fromMinorUnits, isDeliveredOrderStatus, toMinorUnits } from "@commerce-os/shared";
 import { DatabaseService } from "../../db";
 import {
@@ -70,6 +70,17 @@ export class FinanceController {
       const varScope = buildStoreScopeCondition(productVariants.workspaceId, productVariants.storeId, tenant);
       const levelScope = buildStoreScopeCondition(inventoryLevels.workspaceId, inventoryLevels.storeId, tenant);
 
+      const txStoreFilter = tenant.storeId
+        ? or(eq(financeTransactions.storeId, tenant.storeId), isNull(financeTransactions.storeId))
+        : tenant.allowedStoreIds
+          ? or(inArray(financeTransactions.storeId, tenant.allowedStoreIds), isNull(financeTransactions.storeId))
+          : undefined;
+      const campStoreFilter = tenant.storeId
+        ? or(eq(marketingCampaigns.storeId, tenant.storeId), isNull(marketingCampaigns.storeId))
+        : tenant.allowedStoreIds
+          ? or(inArray(marketingCampaigns.storeId, tenant.allowedStoreIds), isNull(marketingCampaigns.storeId))
+          : undefined;
+
       const [
         accounts,
         allTransactions,
@@ -90,7 +101,7 @@ export class FinanceController {
         tx
           .select()
           .from(financeTransactions)
-          .where(eq(financeTransactions.workspaceId, tenant.workspaceId))
+          .where(and(eq(financeTransactions.workspaceId, tenant.workspaceId), txStoreFilter))
           .orderBy(desc(financeTransactions.occurredOn), desc(financeTransactions.createdAt)),
         tx
           .select()
@@ -100,7 +111,7 @@ export class FinanceController {
         tx
           .select()
           .from(marketingCampaigns)
-          .where(eq(marketingCampaigns.workspaceId, tenant.workspaceId))
+          .where(and(eq(marketingCampaigns.workspaceId, tenant.workspaceId), campStoreFilter))
           .orderBy(desc(marketingCampaigns.occurredOn)),
         tx
           .select()
@@ -172,12 +183,18 @@ export class FinanceController {
     @Query("to") toDate?: string,
   ) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const txStoreFilter = tenant.storeId
+        ? or(eq(financeTransactions.storeId, tenant.storeId), isNull(financeTransactions.storeId))
+        : tenant.allowedStoreIds
+          ? or(inArray(financeTransactions.storeId, tenant.allowedStoreIds), isNull(financeTransactions.storeId))
+          : undefined;
       const rows = await tx
         .select()
         .from(financeTransactions)
         .where(
           and(
             eq(financeTransactions.workspaceId, tenant.workspaceId),
+            txStoreFilter,
             ...(fromDate ? [gte(financeTransactions.occurredOn, fromDate)] : []),
             ...(toDate ? [lte(financeTransactions.occurredOn, toDate)] : []),
           ),

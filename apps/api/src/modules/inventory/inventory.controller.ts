@@ -804,6 +804,7 @@ export class InventoryController {
         .limit(1);
       if (!fromLoc || !toLoc) throw new BadRequestException("Warehouse not found.");
       assertStoreAllowed(tenant, fromLoc.storeId);
+      assertStoreAllowed(tenant, toLoc.storeId);
 
       const trNumber = `TRF-${Date.now().toString(36).toUpperCase()}`;
       const immediate = Boolean(body.receiveImmediately);

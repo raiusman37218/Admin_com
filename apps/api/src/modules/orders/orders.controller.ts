@@ -2381,10 +2381,15 @@ export class OrdersController {
   @RequirePermissions("customers:read")
   async listSubscribers(@CurrentTenant() tenant: TenantContext) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const subScope = buildStoreScopeCondition(
+        newsletterSubscribers.workspaceId,
+        newsletterSubscribers.storeId,
+        tenant,
+      );
       const subscribers = await tx
         .select()
         .from(newsletterSubscribers)
-        .where(eq(newsletterSubscribers.workspaceId, tenant.workspaceId))
+        .where(subScope)
         .orderBy(desc(newsletterSubscribers.createdAt));
       return { success: true, subscribers };
     });
@@ -2394,6 +2399,13 @@ export class OrdersController {
   @RequirePermissions("customers:write")
   async deleteSubscriber(@CurrentTenant() tenant: TenantContext, @Param("id") id: string) {
     await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const [sub] = await tx
+        .select()
+        .from(newsletterSubscribers)
+        .where(and(eq(newsletterSubscribers.id, id), eq(newsletterSubscribers.workspaceId, tenant.workspaceId)))
+        .limit(1);
+      if (!sub) return;
+      assertStoreAllowed(tenant, sub.storeId);
       await tx
         .delete(newsletterSubscribers)
         .where(and(eq(newsletterSubscribers.id, id), eq(newsletterSubscribers.workspaceId, tenant.workspaceId)));

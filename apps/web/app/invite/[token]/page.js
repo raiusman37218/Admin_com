@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { apiFetch } from "../../../lib/apiClient";
+import { apiFetch, extractApiError } from "../../../lib/apiClient";
 import { useTenant } from "../../../lib/tenantContext";
 
 export default function AcceptInvitePage() {
@@ -16,14 +16,15 @@ export default function AcceptInvitePage() {
   const [error, setError] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  const [totpCode, setTotpCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (!token) return;
     apiFetch(`/api/v1/auth/invitations/${encodeURIComponent(token)}`, { cache: "no-store" })
       .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Invitation is invalid.");
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(data, "Invitation is invalid."));
         setInvite(data.invitation);
         setName(data.invitation.name || "");
       })
@@ -39,10 +40,15 @@ export default function AcceptInvitePage() {
       const res = await apiFetch("/api/v1/auth/accept-invite", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, name, password }),
+        body: JSON.stringify({
+          token,
+          name,
+          password: password || undefined,
+          totpCode: totpCode.trim() || undefined,
+        }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to accept invitation.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to accept invitation."));
       await tenant?.refreshContext?.();
       router.push("/");
     } catch (err) {
@@ -86,6 +92,23 @@ export default function AcceptInvitePage() {
                   Create Password (min 10 characters)
                   <input type="password" minLength={10} required className="shopifyInput" value={password} onChange={(e) => setPassword(e.target.value)} />
                 </label>
+              </>
+            )}
+            {invite.requiresExistingAuth && (
+              <>
+                <p style={{ margin: 0, fontSize: "12.5px", color: "#475569" }}>
+                  Verify your existing CommerceOS account password to join this workspace.
+                </p>
+                <label className="shopifyFieldLabel">
+                  Current Password
+                  <input type="password" required className="shopifyInput" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your existing password" />
+                </label>
+                {invite.requires2fa && (
+                  <label className="shopifyFieldLabel">
+                    2FA Authenticator or Recovery Code
+                    <input type="text" required className="shopifyInput" value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="123456 or XXXXX-XXXXX" />
+                  </label>
+                )}
               </>
             )}
             <button type="submit" className="shopifyBtnPrimary" disabled={submitting} style={{ padding: "11px 16px" }}>

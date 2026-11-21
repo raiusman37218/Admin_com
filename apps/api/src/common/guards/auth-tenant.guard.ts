@@ -59,18 +59,21 @@ export class AuthTenantGuard implements CanActivate {
 
     const requestId =
       String(request.headers["x-request-id"] || "").trim() || randomUUID();
-    const ipAddress =
-      String(request.headers["cf-connecting-ip"] || "").trim() ||
-      request.ip ||
-      "unknown";
+    // Rely strictly on Fastify's trustProxy-validated request.ip (never trust spoofable CF-Connecting-IP blindly)
+    const ipAddress = request.ip || "unknown";
 
-    const authHeader = String(request.headers.authorization || "");
-    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const authHeader = String(request.headers.authorization || "").trim();
+    const hasBearer = authHeader.toLowerCase().startsWith("bearer ");
+    const bearerToken = hasBearer ? authHeader.slice(7).trim() : "";
     const cookieToken = request.cookies?.[SESSION_COOKIE_NAME] || "";
 
     let tenantContext: TenantContext | null = null;
 
-    if (bearerToken.startsWith("cos_")) {
+    if (hasBearer) {
+      // Never fall back to cookie auth when an Authorization: Bearer header is supplied (prevents CSRF bypass)
+      if (!bearerToken.startsWith("cos_")) {
+        throw new UnauthorizedException("Invalid Bearer API key format.");
+      }
       tenantContext = await this.authenticateApiKey(bearerToken, request, requestId, ipAddress);
     } else if (cookieToken) {
       tenantContext = await this.authenticateSession(cookieToken, request, requestId, ipAddress);
@@ -127,12 +130,21 @@ export class AuthTenantGuard implements CanActivate {
       }
 
       let resolvedStore: typeof stores.$inferSelect | undefined;
-      if (requestedStoreId) {
+      if (requestedStoreId && requestedStoreId !== "all") {
         [resolvedStore] = await tx
           .select()
           .from(stores)
-          .where(and(eq(stores.id, requestedStoreId), eq(stores.workspaceId, ws.id)))
+          .where(
+            and(
+              eq(stores.id, requestedStoreId),
+              eq(stores.workspaceId, ws.id),
+              eq(stores.status, "active"),
+            ),
+          )
           .limit(1);
+        if (!resolvedStore) {
+          throw new ForbiddenException("Requested store is inactive or does not belong to this workspace.");
+        }
       }
 
       await tx
@@ -255,7 +267,7 @@ export class AuthTenantGuard implements CanActivate {
           : workspaceStores[0];
       }
 
-      // Check optional store-specific role override
+      // Check optional store-specific role override (enforced in both single-store and All Stores modes)
       let effectiveRoleSlug = active.role.slug;
       let effectiveRoleName = active.role.name;
       let effectivePermissions = active.role.permissions || [];
@@ -266,13 +278,47 @@ export class AuthTenantGuard implements CanActivate {
           const [overrideRole] = await tx
             .select()
             .from(roles)
-            .where(eq(roles.id, overrideRow.roleOverrideId))
+            .where(
+              and(
+                eq(roles.id, overrideRow.roleOverrideId),
+                eq(roles.workspaceId, active.workspace.id),
+              ),
+            )
             .limit(1);
           if (overrideRole) {
             effectiveRoleSlug = overrideRole.slug;
             effectiveRoleName = overrideRole.name;
             effectivePermissions = overrideRole.permissions || [];
           }
+        }
+      } else if (allowedStoreIds && memberStoreRows.some((sm) => Boolean(sm.roleOverrideId))) {
+        // In "All Stores" mode for a store-restricted member with store role overrides,
+        // compute the least-privileged intersection so X-Store-Id: all never escalates permissions.
+        const overrideRoleIds = [
+          ...new Set(memberStoreRows.map((sm) => sm.roleOverrideId).filter(Boolean) as string[]),
+        ];
+        const overrideRoles = await Promise.all(
+          overrideRoleIds.map((rid) =>
+            tx
+              .select()
+              .from(roles)
+              .where(and(eq(roles.id, rid), eq(roles.workspaceId, active.workspace.id)))
+              .limit(1)
+              .then((r) => r[0]),
+          ),
+        );
+        const roleById = new Map(overrideRoles.filter(Boolean).map((r) => [r!.id, r!]));
+        const permSets: Set<string>[] = memberStoreRows.map((sm) => {
+          const override = sm.roleOverrideId ? roleById.get(sm.roleOverrideId) : null;
+          const rSlug = override?.slug || active.role.slug;
+          const rPerms = override?.permissions || active.role.permissions || [];
+          return new Set(expandLegacyUiPermissions(rSlug, rPerms, false));
+        });
+        if (permSets.length > 0) {
+          const intersection = [...permSets[0]].filter((p) => permSets.every((s) => s.has(p)));
+          effectiveRoleSlug = "custom_scoped";
+          effectiveRoleName = `${active.role.name} (Scoped)`;
+          effectivePermissions = intersection;
         }
       }
 

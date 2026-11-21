@@ -13,7 +13,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { apiFetch } from "../../lib/apiClient";
+import { apiFetch, extractApiError } from "../../lib/apiClient";
 
 export default function NotificationsAndSecurityDrawer() {
   const [open, setOpen] = useState(false);
@@ -32,9 +32,11 @@ export default function NotificationsAndSecurityDrawer() {
   const [noteBody, setNoteBody] = useState("");
   const [noteCategory, setNoteCategory] = useState("order");
 
-  // 2FA setup state
+  // 2FA setup & disable state
   const [totpSetup, setTotpSetup] = useState(null);
   const [totpCode, setTotpCode] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState([]);
+  const [disable2faForm, setDisable2faForm] = useState({ password: "", code: "" });
 
   // Password change state
   const [pwdForm, setPwdForm] = useState({ currentPassword: "", newPassword: "" });
@@ -134,11 +136,14 @@ export default function NotificationsAndSecurityDrawer() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: totpCode }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error?.message || data?.error || "Invalid authenticator code.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Invalid authenticator code."));
       setTotpSetup(null);
       setTotpCode("");
-      setNotice("Two-Factor Authentication (2FA) is now enabled on your account.");
+      if (Array.isArray(data.recoveryCodes)) {
+        setRecoveryCodes(data.recoveryCodes);
+      }
+      setNotice("Two-Factor Authentication (2FA) is now enabled. Save your one-time recovery codes below.");
       await loadData();
     } catch (err) {
       setError(err.message);
@@ -147,12 +152,24 @@ export default function NotificationsAndSecurityDrawer() {
     }
   }
 
-  async function handleDisable2fa() {
+  async function handleDisable2fa(e) {
+    e.preventDefault();
     setBusy(true);
     setError("");
+    setNotice("");
     try {
-      const res = await apiFetch("/api/v1/security/2fa/disable", { method: "POST" });
-      if (!res.ok) throw new Error("Unable to disable 2FA.");
+      const res = await apiFetch("/api/v1/security/2fa/disable", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          password: disable2faForm.password,
+          code: disable2faForm.code.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to disable 2FA."));
+      setDisable2faForm({ password: "", code: "" });
+      setRecoveryCodes([]);
       setNotice("Two-Factor Authentication disabled.");
       await loadData();
     } catch (err) {
@@ -469,10 +486,42 @@ export default function NotificationsAndSecurityDrawer() {
                     </span>
                   </div>
 
+                  {recoveryCodes.length > 0 && (
+                    <div style={{ padding: "10px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", fontSize: "12px" }}>
+                      <b>One-Time Recovery Codes (shown once — save securely):</b>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px", marginTop: "6px", fontFamily: "monospace", fontWeight: 700 }}>
+                        {recoveryCodes.map((rc) => (
+                          <span key={rc} style={{ padding: "4px 6px", background: "#fff", border: "1px solid #e2e8f0", borderRadius: "4px" }}>{rc}</span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {security?.twoFactorEnabled ? (
-                    <button type="button" className="shopifyRowBtn danger" disabled={busy} onClick={handleDisable2fa}>
-                      Disable 2FA
-                    </button>
+                    <form onSubmit={handleDisable2fa} style={{ display: "grid", gap: "8px", background: "#fef2f2", padding: "10px", borderRadius: "8px", border: "1px solid #fecaca" }}>
+                      <div style={{ fontSize: "12px", fontWeight: 600, color: "#991b1b" }}>
+                        Re-authenticate to disable 2FA ({security.recoveryCodesRemaining ?? 0} recovery codes remaining)
+                      </div>
+                      <input
+                        className="shopifyInput"
+                        type="password"
+                        required
+                        placeholder="Current password"
+                        value={disable2faForm.password}
+                        onChange={(e) => setDisable2faForm((f) => ({ ...f, password: e.target.value }))}
+                      />
+                      <input
+                        className="shopifyInput"
+                        type="text"
+                        required
+                        placeholder="6-digit authenticator or recovery code"
+                        value={disable2faForm.code}
+                        onChange={(e) => setDisable2faForm((f) => ({ ...f, code: e.target.value }))}
+                      />
+                      <button type="submit" className="shopifyRowBtn danger" disabled={busy}>
+                        Disable 2FA
+                      </button>
+                    </form>
                   ) : !totpSetup ? (
                     <button type="button" className="shopifyBtnPrimary" disabled={busy} onClick={handleStart2faSetup}>
                       Generate 2FA Authenticator Key

@@ -133,6 +133,8 @@ export class AnalyticsController {
       const prodScope = buildStoreScopeCondition(products.workspaceId, products.storeId, tenant);
       const levelScope = buildStoreScopeCondition(inventoryLevels.workspaceId, inventoryLevels.storeId, tenant);
       const custScope = buildStoreScopeCondition(customers.workspaceId, customers.storeId, tenant);
+      const pixelScope = buildStoreScopeCondition(pixelEvents.workspaceId, pixelEvents.storeId, tenant);
+      const returnScope = buildStoreScopeCondition(orderReturns.workspaceId, orderReturns.storeId, tenant);
 
       const [allOrders, prodRows, variantRows, levelRows, custRows, eventRows, storeRows, returnRows] =
         await Promise.all([
@@ -151,14 +153,14 @@ export class AnalyticsController {
           tx
             .select()
             .from(pixelEvents)
-            .where(eq(pixelEvents.workspaceId, tenant.workspaceId))
+            .where(pixelScope)
             .orderBy(desc(pixelEvents.createdAt))
             .limit(1000),
           tx.select().from(stores).where(eq(stores.workspaceId, tenant.workspaceId)),
           tx
             .select()
             .from(orderReturns)
-            .where(eq(orderReturns.workspaceId, tenant.workspaceId)),
+            .where(returnScope),
         ]);
 
       const inWindow = (d: Date) =>

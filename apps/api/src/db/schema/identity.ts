@@ -4,6 +4,7 @@ import {
   text,
   boolean,
   integer,
+  bigint,
   timestamp,
   jsonb,
   uniqueIndex,
@@ -21,12 +22,39 @@ export const users = pgTable(
     isPlatformSuperAdmin: boolean("is_platform_super_admin").notNull().default(false),
     totpSecretEncrypted: text("totp_secret_encrypted"),
     twoFactorEnabled: boolean("two_factor_enabled").notNull().default(false),
+    twoFactorRecoveryCodesHash: jsonb("two_factor_recovery_codes_hash")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    totpLastUsedStep: bigint("totp_last_used_step", { mode: "number" }),
     status: text("status").notNull().default("active"), // active | disabled
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("users_email_uniq").on(t.email)],
+);
+
+export const authChallenges = pgTable(
+  "auth_challenges",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    purpose: text("purpose").notNull(), // mfa_login | password_reset
+    tokenHash: text("token_hash").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    ipAddress: text("ip_address"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("auth_challenges_token_hash_uniq").on(t.tokenHash),
+    index("auth_challenges_user_purpose_idx").on(t.userId, t.purpose, t.expiresAt),
+  ],
 );
 
 export const sessions = pgTable(

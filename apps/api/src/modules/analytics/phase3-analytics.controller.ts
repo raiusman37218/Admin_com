@@ -1,19 +1,23 @@
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   BadRequestException,
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
+  HttpException,
+  HttpStatus,
   NotFoundException,
   Param,
   Post,
   Query,
 } from "@nestjs/common";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import {
   fromMinorUnits,
+  hasPermission,
   isCancelledOrderStatus,
   isDeliveredOrderStatus,
   isReturnedOrderStatus,
@@ -25,6 +29,15 @@ import { CurrentTenant, TenantContext } from "../../common/decorators/current-te
 import { RequirePermissions } from "../../common/decorators/permissions.decorator";
 import { RedisService } from "../../common/redis.service";
 import { assertStoreAllowed, buildStoreScopeCondition } from "../../common/tenant-scope";
+import {
+  computeTotpCode,
+  consumeRecoveryCode,
+  decodeBase32,
+  generateBase32Secret,
+  generateRecoveryCodes,
+  verifyTotpCode,
+  verifyTotpCodeWithStep,
+} from "../../common/totp";
 import { DatabaseService } from "../../db";
 import {
   categories,
@@ -48,6 +61,7 @@ import {
   products,
   productVariants,
   refunds,
+  sessions,
   settlementBatches,
   stores,
   supplierBills,
@@ -55,6 +69,8 @@ import {
   users,
 } from "../../db/schema";
 import { computeCustomerMetrics, isCodOrderRow, orderBelongsToCustomer } from "../orders/crm-ops.controller";
+
+export { generateBase32Secret, decodeBase32, computeTotpCode, verifyTotpCode };
 
 // Default USD->Currency reference rates when a custom workspace fx_rates override isn't set
 const DEFAULT_USD_FX: Record<string, number> = {
@@ -106,79 +122,6 @@ export function convertCurrencyMajor(
   const fromToUsd = fxMap?.get(`${from}->USD`) ?? (DEFAULT_USD_FX[from] ? 1 / DEFAULT_USD_FX[from] : 1);
   const usdToTarget = fxMap?.get(`USD->${to}`) ?? (DEFAULT_USD_FX[to] || 1);
   return Math.round(amountMajor * fromToUsd * usdToTarget * 100) / 100;
-}
-
-// RFC 4648 Base32 & RFC 6238 TOTP (SHA-1, 6 digits, 30s period)
-const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-export function generateBase32Secret(byteLength = 20): string {
-  const buf = randomBytes(byteLength);
-  let bits = 0;
-  let value = 0;
-  let output = "";
-  for (let i = 0; i < buf.length; i++) {
-    value = (value << 8) | buf[i];
-    bits += 8;
-    while (bits >= 5) {
-      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) {
-    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
-  }
-  return output;
-}
-
-export function decodeBase32(base32: string): Buffer {
-  const cleaned = String(base32 || "")
-    .toUpperCase()
-    .replace(/[^A-Z2-7]/g, "");
-  let bits = 0;
-  let value = 0;
-  const out: number[] = [];
-  for (let i = 0; i < cleaned.length; i++) {
-    const idx = BASE32_ALPHABET.indexOf(cleaned[i]);
-    if (idx === -1) continue;
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) {
-      out.push((value >>> (bits - 8)) & 0xff);
-      bits -= 8;
-    }
-  }
-  return Buffer.from(out);
-}
-
-export function computeTotpCode(base32Secret: string, epochSeconds = Math.floor(Date.now() / 1000)): string {
-  const key = decodeBase32(base32Secret);
-  const counter = Math.floor(epochSeconds / 30);
-  const counterBuf = Buffer.alloc(8);
-  counterBuf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
-  counterBuf.writeUInt32BE(counter >>> 0, 4);
-  const hmac = createHmac("sha1", key).update(counterBuf).digest();
-  const offset = hmac[hmac.length - 1] & 0x0f;
-  const binary =
-    ((hmac[offset] & 0x7f) << 24) |
-    ((hmac[offset + 1] & 0xff) << 16) |
-    ((hmac[offset + 2] & 0xff) << 8) |
-    (hmac[offset + 3] & 0xff);
-  return String(binary % 1_000_000).padStart(6, "0");
-}
-
-export function verifyTotpCode(
-  base32Secret: string,
-  candidateCode: string,
-  epochSeconds = Math.floor(Date.now() / 1000),
-): boolean {
-  const clean = String(candidateCode || "").replace(/\D+/g, "");
-  if (clean.length !== 6) return false;
-  for (const drift of [-30, 0, 30]) {
-    if (computeTotpCode(base32Secret, epochSeconds + drift) === clean) {
-      return true;
-    }
-  }
-  return false;
 }
 
 const RecordPaymentSchema = z.object({
@@ -321,6 +264,12 @@ export class Phase3AnalyticsAndFinanceController {
   ) {
     const window = resolvePeriodDates(periodQ, fromQ, toQ);
     const baseCur = (targetCurrencyQ || tenant.storeCurrency || tenant.defaultCurrency || "USD").toUpperCase();
+    const canReadFinance = hasPermission(
+      tenant.roleSlug,
+      tenant.permissions,
+      "finance:read",
+      tenant.isPlatformSuperAdmin,
+    );
 
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       const orderScope = buildStoreScopeCondition(orders.workspaceId, orders.storeId, tenant);
@@ -329,6 +278,11 @@ export class Phase3AnalyticsAndFinanceController {
       const levelScope = buildStoreScopeCondition(inventoryLevels.workspaceId, inventoryLevels.storeId, tenant);
       const custScope = buildStoreScopeCondition(customers.workspaceId, customers.storeId, tenant);
       const catScope = buildStoreScopeCondition(categories.workspaceId, categories.storeId, tenant);
+      const returnScope = buildStoreScopeCondition(orderReturns.workspaceId, orderReturns.storeId, tenant);
+      const refundScope = buildStoreScopeCondition(refunds.workspaceId, refunds.storeId, tenant);
+      const campaignScope = buildStoreScopeCondition(marketingCampaigns.workspaceId, marketingCampaigns.storeId, tenant);
+      const txScope = buildStoreScopeCondition(financeTransactions.workspaceId, financeTransactions.storeId, tenant);
+      const pixelScope = buildStoreScopeCondition(pixelEvents.workspaceId, pixelEvents.storeId, tenant);
 
       const [
         allOrders,
@@ -359,22 +313,26 @@ export class Phase3AnalyticsAndFinanceController {
         tx.select().from(inventoryLevels).where(levelScope),
         tx.select().from(customers).where(custScope),
         tx.select().from(categories).where(catScope),
-        tx.select().from(orderReturns).where(eq(orderReturns.workspaceId, tenant.workspaceId)),
+        tx.select().from(orderReturns).where(returnScope),
         tx.select().from(orderReturnItems).where(eq(orderReturnItems.workspaceId, tenant.workspaceId)),
-        tx.select().from(refunds).where(eq(refunds.workspaceId, tenant.workspaceId)),
-        tx.select().from(marketingCampaigns).where(eq(marketingCampaigns.workspaceId, tenant.workspaceId)),
-        tx
-          .select()
-          .from(financeTransactions)
-          .where(and(eq(financeTransactions.workspaceId, tenant.workspaceId), eq(financeTransactions.voided, false))),
+        tx.select().from(refunds).where(refundScope),
+        tx.select().from(marketingCampaigns).where(campaignScope),
+        canReadFinance
+          ? tx
+              .select()
+              .from(financeTransactions)
+              .where(and(txScope, eq(financeTransactions.voided, false)))
+          : Promise.resolve([]),
         tx.select().from(fxRates).where(eq(fxRates.workspaceId, tenant.workspaceId)),
         tx
           .select()
           .from(taxRates)
           .where(and(eq(taxRates.workspaceId, tenant.workspaceId), eq(taxRates.isActive, true))),
-        tx.select().from(courierSettlements).where(eq(courierSettlements.workspaceId, tenant.workspaceId)),
+        canReadFinance
+          ? tx.select().from(courierSettlements).where(eq(courierSettlements.workspaceId, tenant.workspaceId))
+          : Promise.resolve([]),
         tx.select().from(courierAccounts).where(eq(courierAccounts.workspaceId, tenant.workspaceId)),
-        tx.select().from(pixelEvents).where(eq(pixelEvents.workspaceId, tenant.workspaceId)).limit(1000),
+        tx.select().from(pixelEvents).where(pixelScope).limit(1000),
         tx.select().from(financeSettings).where(eq(financeSettings.workspaceId, tenant.workspaceId)).limit(1),
       ]);
 
@@ -958,6 +916,7 @@ export class Phase3AnalyticsAndFinanceController {
       return {
         success: true,
         currencyCode: baseCur,
+        canReadFinance,
         period: {
           label: window.label,
           from: window.from ? window.from.toISOString().slice(0, 10) : null,
@@ -974,7 +933,27 @@ export class Phase3AnalyticsAndFinanceController {
           courierSla,
           marketingRoas,
           returnsBreakdown,
-          pnlAndTaxSummary,
+          pnlAndTaxSummary: canReadFinance
+            ? pnlAndTaxSummary
+            : {
+                restricted: true,
+                grossSales: salesOverTime.grossSales,
+                discounts: Math.round(totalDiscounts * 100) / 100,
+                deliveredRevenue: salesOverTime.deliveredRevenue,
+                refunds: salesOverTime.refunds,
+                netRevenue: netRev,
+                cogs: null,
+                grossProfit: null,
+                grossMarginPct: null,
+                courierFees: null,
+                marketingSpend: null,
+                operatingExpenses: null,
+                estimatedTax: null,
+                activeTaxLabel: "Restricted (requires finance:read)",
+                netOperatingProfit: null,
+                netMarginPct: null,
+                orderProfitability: [],
+              },
         },
       };
     });
@@ -989,14 +968,28 @@ export class Phase3AnalyticsAndFinanceController {
   async getFinanceCompleteness(@CurrentTenant() tenant: TenantContext) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       const orderScope = buildStoreScopeCondition(orders.workspaceId, orders.storeId, tenant);
+      const paymentScope = buildStoreScopeCondition(payments.workspaceId, payments.storeId, tenant);
       const [paymentRows, taxRows, fxRows, batchRows, settlementRows, accRows, orderRows] = await Promise.all([
         tx
           .select()
           .from(payments)
-          .where(eq(payments.workspaceId, tenant.workspaceId))
+          .where(paymentScope)
           .orderBy(desc(payments.paidAt))
           .limit(100),
-        tx.select().from(taxRates).where(eq(taxRates.workspaceId, tenant.workspaceId)).orderBy(asc(taxRates.createdAt)),
+        tx
+          .select()
+          .from(taxRates)
+          .where(
+            and(
+              eq(taxRates.workspaceId, tenant.workspaceId),
+              tenant.storeId
+                ? or(eq(taxRates.storeId, tenant.storeId), isNull(taxRates.storeId))
+                : tenant.allowedStoreIds
+                  ? or(inArray(taxRates.storeId, tenant.allowedStoreIds), isNull(taxRates.storeId))
+                  : undefined,
+            ),
+          )
+          .orderBy(asc(taxRates.createdAt)),
         tx.select().from(fxRates).where(eq(fxRates.workspaceId, tenant.workspaceId)).orderBy(asc(fxRates.baseCurrency)),
         tx
           .select()
@@ -1350,15 +1343,28 @@ export class Phase3AnalyticsAndFinanceController {
   @Get("notifications")
   @RequirePermissions("dashboard:read")
   async listNotifications(@CurrentTenant() tenant: TenantContext) {
+    const canReadFinance = hasPermission(
+      tenant.roleSlug,
+      tenant.permissions,
+      "finance:read",
+      tenant.isPlatformSuperAdmin,
+    );
+
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
       const orderScope = buildStoreScopeCondition(orders.workspaceId, orders.storeId, tenant);
       const levelScope = buildStoreScopeCondition(inventoryLevels.workspaceId, inventoryLevels.storeId, tenant);
+      const notifStoreFilter = tenant.storeId
+        ? or(eq(notifications.storeId, tenant.storeId), isNull(notifications.storeId))
+        : tenant.allowedStoreIds
+          ? or(inArray(notifications.storeId, tenant.allowedStoreIds), isNull(notifications.storeId))
+          : undefined;
+      const notifUserFilter = or(eq(notifications.userId, tenant.userId), isNull(notifications.userId));
 
       const [stored, recentOrders, levels, bills] = await Promise.all([
         tx
           .select()
           .from(notifications)
-          .where(eq(notifications.workspaceId, tenant.workspaceId))
+          .where(and(eq(notifications.workspaceId, tenant.workspaceId), notifUserFilter, notifStoreFilter))
           .orderBy(desc(notifications.createdAt))
           .limit(40),
         tx
@@ -1368,10 +1374,12 @@ export class Phase3AnalyticsAndFinanceController {
           .orderBy(desc(orders.createdAt))
           .limit(100),
         tx.select().from(inventoryLevels).where(levelScope),
-        tx
-          .select()
-          .from(supplierBills)
-          .where(eq(supplierBills.workspaceId, tenant.workspaceId)),
+        canReadFinance
+          ? tx
+              .select()
+              .from(supplierBills)
+              .where(eq(supplierBills.workspaceId, tenant.workspaceId))
+          : Promise.resolve([]),
       ]);
 
       // Live operational alerts synthesized from real workspace state
@@ -1436,19 +1444,21 @@ export class Phase3AnalyticsAndFinanceController {
         });
       }
 
-      const unpaidBills = bills.filter((b) => b.status !== "paid" && b.status !== "voided");
-      if (unpaidBills.length > 0) {
-        liveAlerts.push({
-          id: "live-supplier-bills",
-          category: "finance",
-          severity: "info",
-          title: `${unpaidBills.length} Open Supplier Payable Bill(s)`,
-          body: `Review upcoming vendor bill due dates in Finances.`,
-          actionUrl: "/finances",
-          isRead: false,
-          isLiveAlert: true,
-          createdAt: new Date(),
-        });
+      if (canReadFinance) {
+        const unpaidBills = bills.filter((b) => b.status !== "paid" && b.status !== "voided");
+        if (unpaidBills.length > 0) {
+          liveAlerts.push({
+            id: "live-supplier-bills",
+            category: "finance",
+            severity: "info",
+            title: `${unpaidBills.length} Open Supplier Payable Bill(s)`,
+            body: `Review upcoming vendor bill due dates in Finances.`,
+            actionUrl: "/finances",
+            isRead: false,
+            isLiveAlert: true,
+            createdAt: new Date(),
+          });
+        }
       }
 
       const unreadStored = stored.filter((n) => !n.isRead).length;
@@ -1505,16 +1515,37 @@ export class Phase3AnalyticsAndFinanceController {
     @Body() body: { id?: string; all?: boolean },
   ) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const userFilter = or(eq(notifications.userId, tenant.userId), isNull(notifications.userId));
+      const storeFilter = tenant.storeId
+        ? or(eq(notifications.storeId, tenant.storeId), isNull(notifications.storeId))
+        : tenant.allowedStoreIds
+          ? or(inArray(notifications.storeId, tenant.allowedStoreIds), isNull(notifications.storeId))
+          : undefined;
+
       if (body.all) {
         await tx
           .update(notifications)
           .set({ isRead: true, readAt: new Date() })
-          .where(and(eq(notifications.workspaceId, tenant.workspaceId), eq(notifications.isRead, false)));
+          .where(
+            and(
+              eq(notifications.workspaceId, tenant.workspaceId),
+              eq(notifications.isRead, false),
+              userFilter,
+              storeFilter,
+            ),
+          );
       } else if (body.id) {
         await tx
           .update(notifications)
           .set({ isRead: true, readAt: new Date() })
-          .where(and(eq(notifications.id, body.id), eq(notifications.workspaceId, tenant.workspaceId)));
+          .where(
+            and(
+              eq(notifications.id, body.id),
+              eq(notifications.workspaceId, tenant.workspaceId),
+              userFilter,
+              storeFilter,
+            ),
+          );
       }
       return { success: true };
     });
@@ -1592,6 +1623,9 @@ export class Phase3AnalyticsAndFinanceController {
           name: user?.name || tenant.name,
           twoFactorEnabled: Boolean(user?.twoFactorEnabled),
           hasPendingTotp: Boolean(user?.totpSecretEncrypted),
+          recoveryCodesRemaining: Array.isArray(user?.twoFactorRecoveryCodesHash)
+            ? user.twoFactorRecoveryCodesHash.length
+            : 0,
           lastLoginAt: user?.lastLoginAt || null,
         },
         onboarding: {
@@ -1607,17 +1641,26 @@ export class Phase3AnalyticsAndFinanceController {
   @Post("security/change-password")
   @RequirePermissions("dashboard:read")
   async changePassword(@CurrentTenant() tenant: TenantContext, @Body() rawBody: unknown) {
+    if (!tenant.sessionId) {
+      throw new ForbiddenException("Password changes require an interactive browser session.");
+    }
+    const limit = await this.redis.checkRateLimit("security:password", tenant.userId, 5, 900);
+    if (!limit.allowed) {
+      throw new HttpException("Too many password change attempts. Try again later.", HttpStatus.TOO_MANY_REQUESTS);
+    }
+
     const parsed = ChangePasswordSchema.safeParse(rawBody);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.issues[0]?.message || "Invalid password input.");
     }
     const input = parsed.data;
+    const nextHash = await this.crypto.hashPasswordAsync(input.newPassword);
 
     return this.dbService.withPlatformScope(async (tx) => {
       const [user] = await tx.select().from(users).where(eq(users.id, tenant.userId)).limit(1);
       if (!user) throw new NotFoundException("User account not found.");
 
-      const valid = this.crypto.verifyPassword(input.currentPassword, user.passwordHash);
+      const valid = await this.crypto.verifyPasswordAsync(input.currentPassword, user.passwordHash);
       if (!valid) {
         throw new BadRequestException("Current password is incorrect.");
       }
@@ -1625,36 +1668,75 @@ export class Phase3AnalyticsAndFinanceController {
       await tx
         .update(users)
         .set({
-          passwordHash: this.crypto.hashPassword(input.newPassword),
+          passwordHash: nextHash,
           updatedAt: new Date(),
         })
         .where(eq(users.id, user.id));
 
-      await this.audit.log({
-        workspaceId: tenant.workspaceId,
-        actorId: tenant.userId,
-        actorRole: tenant.roleSlug,
-        action: "auth.password_changed",
-        entityType: "user",
-        entityId: user.id,
-        requestId: tenant.requestId,
-        ipAddress: tenant.ipAddress,
-      });
+      // Revoke all other active sessions for this user upon password change
+      await tx
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(sessions.userId, user.id),
+            ne(sessions.id, tenant.sessionId!),
+            isNull(sessions.revokedAt),
+          ),
+        );
 
-      return { success: true };
+      await this.audit.log(
+        {
+          workspaceId: tenant.workspaceId,
+          actorId: tenant.userId,
+          actorRole: tenant.roleSlug,
+          action: "auth.password_changed",
+          entityType: "user",
+          entityId: user.id,
+          requestId: tenant.requestId,
+          ipAddress: tenant.ipAddress,
+        },
+        tx,
+      );
+
+      return { success: true, revokedOtherSessions: true };
     });
   }
 
   @Post("security/2fa/setup")
   @RequirePermissions("dashboard:read")
-  async setupTwoFactor(@CurrentTenant() tenant: TenantContext) {
-    const secret = generateBase32Secret(15);
+  async setupTwoFactor(
+    @CurrentTenant() tenant: TenantContext,
+    @Body() body: { currentPassword?: string } = {},
+  ) {
+    if (!tenant.sessionId) {
+      throw new ForbiddenException("2FA setup requires an interactive browser session.");
+    }
+    const limit = await this.redis.checkRateLimit("security:2fa:setup", tenant.userId, 5, 900);
+    if (!limit.allowed) {
+      throw new HttpException("Too many 2FA setup attempts. Try again later.", HttpStatus.TOO_MANY_REQUESTS);
+    }
+
+    const secret = generateBase32Secret(20); // 160-bit RFC 4226 secret
     const encrypted = this.crypto.encryptJson({ secret });
     const issuer = encodeURIComponent("CommerceOS");
     const label = encodeURIComponent(tenant.email || "admin");
     const otpauthUrl = `otpauth://totp/${issuer}:${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
 
     await this.dbService.withPlatformScope(async (tx) => {
+      const [user] = await tx.select().from(users).where(eq(users.id, tenant.userId)).limit(1);
+      if (!user) throw new NotFoundException("User account not found.");
+
+      // If 2FA is already enabled, require current password before rotating TOTP secret
+      if (user.twoFactorEnabled) {
+        const pwd = String(body?.currentPassword || "");
+        if (!pwd || !(await this.crypto.verifyPasswordAsync(pwd, user.passwordHash))) {
+          throw new BadRequestException(
+            "Current password is required to reconfigure an active 2FA secret.",
+          );
+        }
+      }
+
       await tx
         .update(users)
         .set({ totpSecretEncrypted: encrypted, updatedAt: new Date() })
@@ -1671,6 +1753,14 @@ export class Phase3AnalyticsAndFinanceController {
   @Post("security/2fa/enable")
   @RequirePermissions("dashboard:read")
   async enableTwoFactor(@CurrentTenant() tenant: TenantContext, @Body() body: { code?: string }) {
+    if (!tenant.sessionId) {
+      throw new ForbiddenException("2FA activation requires an interactive browser session.");
+    }
+    const limit = await this.redis.checkRateLimit("security:2fa:enable", tenant.userId, 10, 900);
+    if (!limit.allowed) {
+      throw new HttpException("Too many 2FA verification attempts. Try again later.", HttpStatus.TOO_MANY_REQUESTS);
+    }
+
     const code = String(body?.code || "").trim();
     return this.dbService.withPlatformScope(async (tx) => {
       const [user] = await tx.select().from(users).where(eq(users.id, tenant.userId)).limit(1);
@@ -1679,49 +1769,122 @@ export class Phase3AnalyticsAndFinanceController {
       }
 
       const { secret } = this.crypto.decryptJson<{ secret: string }>(user.totpSecretEncrypted);
-      if (!verifyTotpCode(secret, code)) {
+      const matchedStep = verifyTotpCodeWithStep(
+        secret,
+        code,
+        Math.floor(Date.now() / 1000),
+        user.totpLastUsedStep,
+      );
+      if (matchedStep === null) {
         throw new BadRequestException("Invalid 6-digit authenticator code. Check your device clock and try again.");
       }
 
+      const recovery = generateRecoveryCodes(8);
+
       await tx
         .update(users)
-        .set({ twoFactorEnabled: true, updatedAt: new Date() })
+        .set({
+          twoFactorEnabled: true,
+          totpLastUsedStep: matchedStep,
+          twoFactorRecoveryCodesHash: recovery.hashes,
+          updatedAt: new Date(),
+        })
         .where(eq(users.id, user.id));
 
-      await this.audit.log({
-        workspaceId: tenant.workspaceId,
-        actorId: tenant.userId,
-        actorRole: tenant.roleSlug,
-        action: "auth.2fa_enabled",
-        entityType: "user",
-        entityId: user.id,
-        requestId: tenant.requestId,
-        ipAddress: tenant.ipAddress,
-      });
+      await this.audit.log(
+        {
+          workspaceId: tenant.workspaceId,
+          actorId: tenant.userId,
+          actorRole: tenant.roleSlug,
+          action: "auth.2fa_enabled",
+          entityType: "user",
+          entityId: user.id,
+          requestId: tenant.requestId,
+          ipAddress: tenant.ipAddress,
+        },
+        tx,
+      );
 
-      return { success: true, twoFactorEnabled: true };
+      return {
+        success: true,
+        twoFactorEnabled: true,
+        recoveryCodes: recovery.plain, // Displayed once — store safely!
+      };
     });
   }
 
   @Post("security/2fa/disable")
   @RequirePermissions("dashboard:read")
-  async disableTwoFactor(@CurrentTenant() tenant: TenantContext) {
+  async disableTwoFactor(
+    @CurrentTenant() tenant: TenantContext,
+    @Body() body: { password?: string; code?: string } = {},
+  ) {
+    if (!tenant.sessionId) {
+      throw new ForbiddenException("Disabling 2FA requires an interactive browser session.");
+    }
+    const limit = await this.redis.checkRateLimit("security:2fa:disable", tenant.userId, 5, 900);
+    if (!limit.allowed) {
+      throw new HttpException("Too many 2FA disable attempts. Try again later.", HttpStatus.TOO_MANY_REQUESTS);
+    }
+
+    const password = String(body?.password || "");
+    const code = String(body?.code || "").trim();
+    if (!password) {
+      throw new BadRequestException("Current password is required to disable 2FA.");
+    }
+
     return this.dbService.withPlatformScope(async (tx) => {
+      const [user] = await tx.select().from(users).where(eq(users.id, tenant.userId)).limit(1);
+      if (!user) throw new NotFoundException("User account not found.");
+
+      const passwordValid = await this.crypto.verifyPasswordAsync(password, user.passwordHash);
+      if (!passwordValid) {
+        throw new BadRequestException("Current password is incorrect.");
+      }
+
+      if (user.twoFactorEnabled && user.totpSecretEncrypted) {
+        if (!code) {
+          throw new BadRequestException("A valid 6-digit authenticator code or recovery code is required to disable 2FA.");
+        }
+        const { secret } = this.crypto.decryptJson<{ secret: string }>(user.totpSecretEncrypted);
+        const matchedStep = verifyTotpCodeWithStep(
+          secret,
+          code,
+          Math.floor(Date.now() / 1000),
+          user.totpLastUsedStep,
+        );
+        if (matchedStep === null) {
+          const recovery = consumeRecoveryCode(code, user.twoFactorRecoveryCodesHash);
+          if (!recovery.matched) {
+            throw new BadRequestException("Invalid 2FA authenticator or recovery code.");
+          }
+        }
+      }
+
       await tx
         .update(users)
-        .set({ twoFactorEnabled: false, totpSecretEncrypted: null, updatedAt: new Date() })
+        .set({
+          twoFactorEnabled: false,
+          totpSecretEncrypted: null,
+          twoFactorRecoveryCodesHash: [],
+          totpLastUsedStep: null,
+          updatedAt: new Date(),
+        })
         .where(eq(users.id, tenant.userId));
 
-      await this.audit.log({
-        workspaceId: tenant.workspaceId,
-        actorId: tenant.userId,
-        actorRole: tenant.roleSlug,
-        action: "auth.2fa_disabled",
-        entityType: "user",
-        entityId: tenant.userId,
-        requestId: tenant.requestId,
-        ipAddress: tenant.ipAddress,
-      });
+      await this.audit.log(
+        {
+          workspaceId: tenant.workspaceId,
+          actorId: tenant.userId,
+          actorRole: tenant.roleSlug,
+          action: "auth.2fa_disabled",
+          entityType: "user",
+          entityId: tenant.userId,
+          requestId: tenant.requestId,
+          ipAddress: tenant.ipAddress,
+        },
+        tx,
+      );
 
       return { success: true, twoFactorEnabled: false };
     });

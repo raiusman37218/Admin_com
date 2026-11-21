@@ -35,7 +35,10 @@ export class RealtimeController {
     });
 
     const unsubscribe = await this.redis.subscribeTenantEvents(tenant.workspaceId, (evt) => {
-      if (tenant.storeId && evt.storeId && evt.storeId !== tenant.storeId) return;
+      if (evt.storeId) {
+        if (tenant.storeId && evt.storeId !== tenant.storeId) return;
+        if (tenant.allowedStoreIds && !tenant.allowedStoreIds.includes(evt.storeId)) return;
+      }
       writeEvent(evt.type, evt);
     });
 

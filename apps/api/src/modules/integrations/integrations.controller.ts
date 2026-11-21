@@ -21,6 +21,7 @@ import { QueuesService } from "../../common/queues.service";
 import { AuditService } from "../../common/audit.service";
 import { CurrentTenant, TenantContext } from "../../common/decorators/current-tenant.decorator";
 import { PublicRoute, RequirePermissions } from "../../common/decorators/permissions.decorator";
+import { assertStoreAllowed, buildStoreScopeCondition } from "../../common/tenant-scope";
 import { CommerceAdapterRegistry } from "./commerce-adapter.registry";
 
 const ConnectIntegrationSchema = z.object({
@@ -51,10 +52,12 @@ export class IntegrationsController {
   @RequirePermissions("integrations:read")
   async listIntegrations(@CurrentTenant() tenant: TenantContext) {
     return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
-      const rows = await tx
-        .select()
-        .from(storeIntegrations)
-        .where(eq(storeIntegrations.workspaceId, tenant.workspaceId));
+      const scope = buildStoreScopeCondition(
+        storeIntegrations.workspaceId,
+        storeIntegrations.storeId,
+        tenant,
+      );
+      const rows = await tx.select().from(storeIntegrations).where(scope);
 
       return {
         success: true,
@@ -94,6 +97,7 @@ export class IntegrationsController {
     if (!storeId) {
       throw new BadRequestException("Select a store before connecting an integration.");
     }
+    assertStoreAllowed(tenant, storeId);
 
     const adapter = this.registry.get(input.platform);
 
@@ -219,6 +223,7 @@ export class IntegrationsController {
     if (!integration) {
       throw new BadRequestException("Integration not found.");
     }
+    assertStoreAllowed(tenant, integration.storeId);
 
     const entities = Array.isArray(body?.entities) && body.entities.length
       ? body.entities
@@ -242,6 +247,18 @@ export class IntegrationsController {
     @Param("id") integrationId: string,
   ) {
     await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(storeIntegrations)
+        .where(
+          and(
+            eq(storeIntegrations.id, integrationId),
+            eq(storeIntegrations.workspaceId, tenant.workspaceId),
+          ),
+        )
+        .limit(1);
+      if (!existing) return;
+      assertStoreAllowed(tenant, existing.storeId);
       await tx
         .delete(storeIntegrations)
         .where(
@@ -297,7 +314,8 @@ export class IntegrationsController {
     }
 
     const canonical = adapter.parseWebhookEvent(headers, payload);
-    await this.queues.commerceSync.add(
+    const job = await this.queues.safeEnqueue(
+      this.queues.commerceSync,
       `webhook:${canonical.topic}`,
       {
         workspaceId: integration.workspaceId,
@@ -309,6 +327,11 @@ export class IntegrationsController {
       { jobId: `${storeId}:${canonical.idempotencyKey}` },
     );
 
-    return { accepted: true, topic: canonical.topic, idempotencyKey: canonical.idempotencyKey };
+    return {
+      accepted: true,
+      queued: Boolean(job),
+      topic: canonical.topic,
+      idempotencyKey: canonical.idempotencyKey,
+    };
   }
 }
