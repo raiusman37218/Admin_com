@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { S3Client, PutObjectCommand, HeadBucketCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getEnv } from "../config/env";
@@ -10,6 +10,13 @@ const ALLOWED_IMAGE_MIMES: Record<string, string> = {
   "image/webp": ".webp",
   "image/avif": ".avif",
 };
+
+function hasAvifBrand(buffer: Buffer): boolean {
+  if (buffer.length < 16) return false;
+  if (buffer.subarray(4, 8).toString("ascii") !== "ftyp") return false;
+  const headerSlice = buffer.subarray(8, Math.min(buffer.length, 32)).toString("ascii");
+  return headerSlice.includes("avif") || headerSlice.includes("avis");
+}
 
 @Injectable()
 export class R2StorageService {
@@ -49,19 +56,19 @@ export class R2StorageService {
   validateImageBuffer(buffer: Buffer, mimeType: string): string {
     const ext = ALLOWED_IMAGE_MIMES[mimeType];
     if (!ext) {
-      throw new Error("Only JPEG, PNG, WEBP, or AVIF images are permitted.");
+      throw new BadRequestException("Only JPEG, PNG, WEBP, or AVIF images are permitted.");
     }
     if (buffer.length > this.maxBytes) {
-      throw new Error(`Image exceeds ${Math.round(this.maxBytes / (1024 * 1024))}MB limit.`);
+      throw new BadRequestException(`Image exceeds ${Math.round(this.maxBytes / (1024 * 1024))}MB limit.`);
     }
     const valid =
       (mimeType === "image/jpeg" && buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) ||
       (mimeType === "image/png" && buffer.length > 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) ||
       (mimeType === "image/webp" && buffer.length > 12 && buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP") ||
-      (mimeType === "image/avif" && buffer.length > 12 && buffer.subarray(4, 8).toString("ascii") === "ftyp");
+      (mimeType === "image/avif" && hasAvifBrand(buffer));
 
     if (!valid) {
-      throw new Error("File signature does not match declared image MIME type.");
+      throw new BadRequestException("File signature does not match declared image MIME type.");
     }
     return ext;
   }
@@ -79,7 +86,9 @@ export class R2StorageService {
     buffer: Buffer;
   }): Promise<{ key: string; url: string }> {
     if (!this.client) {
-      throw new Error("Cloudflare R2 storage is not configured. Set R2_ENDPOINT, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY.");
+      throw new ServiceUnavailableException(
+        "Cloudflare R2 storage is not configured. Set R2_ENDPOINT, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY.",
+      );
     }
     const ext = this.validateImageBuffer(params.buffer, params.mimeType);
     const key = this.buildTenantObjectKey(params.workspaceId, params.storeId, params.folder, ext);
@@ -103,13 +112,24 @@ export class R2StorageService {
     storeId: string;
     folder: string;
     mimeType: string;
+    contentLength?: number;
   }): Promise<{ uploadUrl: string; key: string; publicUrl: string; expiresInSeconds: number }> {
     if (!this.client) {
-      throw new Error("Cloudflare R2 storage is not configured.");
+      throw new ServiceUnavailableException("Cloudflare R2 storage is not configured.");
     }
     const ext = ALLOWED_IMAGE_MIMES[params.mimeType];
     if (!ext) {
-      throw new Error("Unsupported image MIME type.");
+      throw new BadRequestException("Unsupported image MIME type.");
+    }
+    if (params.contentLength !== undefined) {
+      if (!Number.isFinite(params.contentLength) || params.contentLength <= 0) {
+        throw new BadRequestException("Invalid contentLength.");
+      }
+      if (params.contentLength > this.maxBytes) {
+        throw new BadRequestException(
+          `Image exceeds ${Math.round(this.maxBytes / (1024 * 1024))}MB limit.`,
+        );
+      }
     }
     const key = this.buildTenantObjectKey(params.workspaceId, params.storeId, params.folder, ext);
     const expiresInSeconds = 300;
@@ -119,6 +139,7 @@ export class R2StorageService {
         Bucket: this.bucket,
         Key: key,
         ContentType: params.mimeType,
+        ...(params.contentLength ? { ContentLength: Math.round(params.contentLength) } : {}),
       }),
       { expiresIn: expiresInSeconds },
     );

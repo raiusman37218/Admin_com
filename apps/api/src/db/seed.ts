@@ -1,6 +1,6 @@
 import { randomBytes, scryptSync } from "node:crypto";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import postgres from "postgres";
 import { SYSTEM_ROLE_DEFAULTS, toMinorUnits } from "@commerce-os/shared";
 import { getEnv } from "../config/env";
@@ -15,6 +15,11 @@ function hashPassword(password: string): string {
 
 async function seed() {
   const env = getEnv();
+  if (env.NODE_ENV === "production" && process.env.ALLOW_PROD_SEED !== "true") {
+    throw new Error(
+      "Refusing to run demo seed in production. Set ALLOW_PROD_SEED=true explicitly if intended.",
+    );
+  }
   const dbUrl = env.DATABASE_ADMIN_URL || env.DATABASE_URL;
   const conn = normalizePgConnection(dbUrl, { direct: true, max: 1 });
   const client = postgres(conn.url, conn.options);
@@ -75,7 +80,13 @@ async function seed() {
 
     const ownerRoleId =
       roleMap.get("owner") ||
-      (await db.select().from(schema.roles).where(eq(schema.roles.workspaceId, workspace.id)))[0]?.id;
+      (
+        await db
+          .select()
+          .from(schema.roles)
+          .where(and(eq(schema.roles.workspaceId, workspace.id), eq(schema.roles.slug, "owner")))
+          .limit(1)
+      )[0]?.id;
 
     if (ownerRoleId) {
       await db
@@ -127,17 +138,16 @@ async function seed() {
         })
         .returning();
 
-      // Add a second sample Shopify store so multi-store switching is immediately visible!
+      // Add a second native multi-currency store so multi-store switching is immediately visible
       await db
         .insert(schema.stores)
         .values({
           workspaceId: workspace.id,
-          name: "UK Shopify Store",
-          slug: "uk-shopify",
-          platformType: "shopify",
+          name: "UK Direct Store",
+          slug: "uk-direct",
+          platformType: "native",
           currencyCode: "GBP",
           countryCode: "GB",
-          domain: "demo-uk.myshopify.com",
         })
         .onConflictDoNothing();
     }
@@ -285,7 +295,7 @@ async function seed() {
           city: "Austin",
           countryCode: "US",
           ordersCount: 2,
-          lifetimeValueMinor: toMinorUnits(280, "USD"),
+          lifetimeValueMinor: toMinorUnits(313, "USD"),
           currencyCode: "USD",
         })
         .returning();
@@ -301,7 +311,7 @@ async function seed() {
           city: "Seattle",
           countryCode: "US",
           ordersCount: 1,
-          lifetimeValueMinor: toMinorUnits(165, "USD"),
+          lifetimeValueMinor: toMinorUnits(175, "USD"),
           currencyCode: "USD",
         })
         .returning();
@@ -314,7 +324,8 @@ async function seed() {
           email: c1.email!,
           phone: c1.phone!,
           city: "Austin",
-          status: "Delivered",
+          status: "delivered",
+          rawCourier: "Delivered",
           norm: "delivered",
           payStatus: "Paid",
           prod: createdProds[0],
@@ -329,7 +340,8 @@ async function seed() {
           email: c2.email!,
           phone: c2.phone!,
           city: "Seattle",
-          status: "Booked",
+          status: "shipped",
+          rawCourier: "Booked",
           norm: "booked",
           payStatus: "Payment Verified",
           prod: createdProds[2],
@@ -344,7 +356,8 @@ async function seed() {
           email: c1.email!,
           phone: c1.phone!,
           city: "Austin",
-          status: "Delivered",
+          status: "delivered",
+          rawCourier: "Delivered",
           norm: "delivered",
           payStatus: "Paid",
           prod: createdProds[1],
@@ -377,10 +390,10 @@ async function seed() {
             paymentMethod: so.payStatus === "Paid" ? "card" : "cod",
             paymentStatus: so.payStatus,
             paymentProofStatus: so.payStatus,
-            fulfillmentStatus: so.deliveredAt ? "Delivered" : "Booked",
+            fulfillmentStatus: so.deliveredAt ? "delivered" : "shipped",
             courierProvider: "manual",
             courierTrackingNumber: so.tracking,
-            courierRawStatus: so.status,
+            courierRawStatus: so.rawCourier,
             courierNormalizedStatus: so.norm,
             shippingSnapshot: { fullName: so.name, email: so.email, phone: so.phone, line1: "742 Evergreen Terrace", city: so.city, countryCode: "US" },
             deliveredAt: so.deliveredAt,
@@ -402,7 +415,7 @@ async function seed() {
       }
     }
 
-    console.log(`Seed complete. Owner login: ${demoEmail} / ${demoPassword}`);
+    console.log(`Seed complete for workspace '${workspace.slug}'. Owner email: ${demoEmail}`);
   } finally {
     await client.end();
   }

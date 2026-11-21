@@ -15,14 +15,16 @@ export class UploadsController {
   @RequirePermissions("products:write")
   async presignUpload(
     @CurrentTenant() tenant: TenantContext,
-    @Body() body: { mimeType?: string; folder?: string },
+    @Body() body: { mimeType?: string; folder?: string; contentLength?: number },
   ) {
-    if (!body.mimeType) throw new BadRequestException("mimeType is required.");
+    if (!body?.mimeType) throw new BadRequestException("mimeType is required.");
     const result = await this.r2.createPresignedPutUrl({
       workspaceId: tenant.workspaceId,
       storeId: tenant.storeId || "shared",
       folder: body.folder || "products",
       mimeType: body.mimeType,
+      contentLength:
+        body.contentLength !== undefined ? Number(body.contentLength) : undefined,
     });
     return { success: true, ...result };
   }

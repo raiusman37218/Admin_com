@@ -17,12 +17,32 @@ const PRIVATE_HOST_RX = [
 ];
 
 function getMasterKey(): Buffer {
-  const raw =
-    process.env.ENCRYPTION_MASTER_KEY ||
-    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-  return /^[0-9a-fA-F]{64}$/.test(raw)
-    ? Buffer.from(raw, "hex")
-    : createHash("sha256").update(raw).digest();
+  const raw = process.env.ENCRYPTION_MASTER_KEY || "";
+  if (
+    process.env.NODE_ENV === "production" &&
+    (!raw || raw.startsWith("0123456789abcdef"))
+  ) {
+    throw new Error("Production worker requires a strong ENCRYPTION_MASTER_KEY.");
+  }
+  const effective =
+    raw || "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  return /^[0-9a-fA-F]{64}$/.test(effective)
+    ? Buffer.from(effective, "hex")
+    : createHash("sha256").update(effective).digest();
+}
+
+/**
+ * Runs a worker database unit of work inside a transaction with transaction-local
+ * `app.platform_bypass = 'true'` (SET LOCAL) so pooled connections never leak bypass state.
+ */
+async function withPlatformTx<T>(
+  sql: postgres.Sql,
+  fn: (tx: postgres.TransactionSql) => Promise<T>,
+): Promise<T> {
+  return (await sql.begin(async (tx) => {
+    await tx`SELECT set_config('app.platform_bypass', 'true', true)`;
+    return fn(tx);
+  })) as T;
 }
 
 function decryptCreds(ciphertext?: string | null): Record<string, string> {
@@ -69,38 +89,38 @@ export async function processCourierSync(job: Job, deps: WorkerDeps) {
   };
   const { sql, redis, logger } = deps;
 
-  await sql`SELECT set_config('app.platform_bypass', 'true', false)`;
-
-  const activeOrders = orderId
-    ? await sql`
-        SELECT o.id, o.workspace_id, o.store_id, o.order_number, o.courier_tracking_number, o.courier_account_id,
-               c.provider, c.credentials_encrypted
-        FROM orders o
-        JOIN courier_accounts c ON c.id = o.courier_account_id
-        WHERE o.id = ${orderId} AND o.courier_tracking_number IS NOT NULL
-      `
-    : workspaceId
-      ? await sql`
+  const activeOrders = await withPlatformTx(sql, async (tx) =>
+    orderId
+      ? tx`
           SELECT o.id, o.workspace_id, o.store_id, o.order_number, o.courier_tracking_number, o.courier_account_id,
                  c.provider, c.credentials_encrypted
           FROM orders o
           JOIN courier_accounts c ON c.id = o.courier_account_id
-          WHERE o.workspace_id = ${workspaceId}
-            AND o.courier_tracking_number IS NOT NULL
-            AND o.courier_normalized_status NOT IN ('delivered', 'returned', 'cancelled')
-          ORDER BY o.created_at DESC
-          LIMIT 100
+          WHERE o.id = ${orderId} AND o.courier_tracking_number IS NOT NULL
         `
-      : await sql`
-          SELECT o.id, o.workspace_id, o.store_id, o.order_number, o.courier_tracking_number, o.courier_account_id,
-                 c.provider, c.credentials_encrypted
-          FROM orders o
-          JOIN courier_accounts c ON c.id = o.courier_account_id
-          WHERE o.courier_tracking_number IS NOT NULL
-            AND o.courier_normalized_status NOT IN ('delivered', 'returned', 'cancelled')
-          ORDER BY o.courier_last_synced_at ASC NULLS FIRST
-          LIMIT 100
-        `;
+      : workspaceId
+        ? tx`
+            SELECT o.id, o.workspace_id, o.store_id, o.order_number, o.courier_tracking_number, o.courier_account_id,
+                   c.provider, c.credentials_encrypted
+            FROM orders o
+            JOIN courier_accounts c ON c.id = o.courier_account_id
+            WHERE o.workspace_id = ${workspaceId}
+              AND o.courier_tracking_number IS NOT NULL
+              AND o.courier_normalized_status NOT IN ('delivered', 'returned', 'cancelled')
+            ORDER BY o.created_at DESC
+            LIMIT 100
+          `
+        : tx`
+            SELECT o.id, o.workspace_id, o.store_id, o.order_number, o.courier_tracking_number, o.courier_account_id,
+                   c.provider, c.credentials_encrypted
+            FROM orders o
+            JOIN courier_accounts c ON c.id = o.courier_account_id
+            WHERE o.courier_tracking_number IS NOT NULL
+              AND o.courier_normalized_status NOT IN ('delivered', 'returned', 'cancelled')
+            ORDER BY o.courier_last_synced_at ASC NULLS FIRST
+            LIMIT 100
+          `,
+  );
 
   let updatedCount = 0;
 
@@ -119,16 +139,18 @@ export async function processCourierSync(job: Job, deps: WorkerDeps) {
       if (!res.ok || !rawStatus) continue;
 
       const normalized = normalizeCourierStatusText(rawStatus, true);
-      await sql`
-        UPDATE orders
-        SET courier_raw_status = ${rawStatus},
-            courier_normalized_status = ${normalized},
-            courier_last_synced_at = NOW(),
-            courier_sync_error = NULL,
-            delivered_at = CASE WHEN ${normalized} = 'delivered' AND delivered_at IS NULL THEN NOW() ELSE delivered_at END,
-            returned_at = CASE WHEN ${normalized} = 'returned' AND returned_at IS NULL THEN NOW() ELSE returned_at END
-        WHERE id = ${row.id}
-      `;
+      await withPlatformTx(sql, async (tx) => {
+        await tx`
+          UPDATE orders
+          SET courier_raw_status = ${rawStatus},
+              courier_normalized_status = ${normalized},
+              courier_last_synced_at = NOW(),
+              courier_sync_error = NULL,
+              delivered_at = CASE WHEN ${normalized} = 'delivered' AND delivered_at IS NULL THEN NOW() ELSE delivered_at END,
+              returned_at = CASE WHEN ${normalized} = 'returned' AND returned_at IS NULL THEN NOW() ELSE returned_at END
+          WHERE id = ${row.id}
+        `;
+      });
       updatedCount += 1;
 
       await publishEvent(redis, {
@@ -142,10 +164,12 @@ export async function processCourierSync(job: Job, deps: WorkerDeps) {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Sync failed";
       logger.warn({ orderId: row.id, msg }, "Courier tracking sync failed");
-      await sql`
-        UPDATE orders SET courier_sync_error = ${msg.slice(0, 300)}, courier_last_synced_at = NOW()
-        WHERE id = ${row.id}
-      `.catch(() => {});
+      await withPlatformTx(sql, async (tx) => {
+        await tx`
+          UPDATE orders SET courier_sync_error = ${msg.slice(0, 300)}, courier_last_synced_at = NOW()
+          WHERE id = ${row.id}
+        `;
+      }).catch(() => {});
     }
   }
 
@@ -160,17 +184,18 @@ export async function processOutboundWebhook(job: Job, deps: WorkerDeps) {
     payload: Record<string, unknown>;
   };
   const { sql } = deps;
-  await sql`SELECT set_config('app.platform_bypass', 'true', false)`;
 
-  const plugins = pluginKey
-    ? await sql`
-        SELECT * FROM installed_plugins
-        WHERE workspace_id = ${workspaceId} AND plugin_key = ${pluginKey} AND enabled = true AND webhook_url IS NOT NULL
-      `
-    : await sql`
-        SELECT * FROM installed_plugins
-        WHERE workspace_id = ${workspaceId} AND enabled = true AND webhook_url IS NOT NULL
-      `;
+  const plugins = await withPlatformTx(sql, async (tx) =>
+    pluginKey
+      ? tx`
+          SELECT * FROM installed_plugins
+          WHERE workspace_id = ${workspaceId} AND plugin_key = ${pluginKey} AND enabled = true AND webhook_url IS NOT NULL
+        `
+      : tx`
+          SELECT * FROM installed_plugins
+          WHERE workspace_id = ${workspaceId} AND enabled = true AND webhook_url IS NOT NULL
+        `,
+  );
 
   for (const plugin of plugins) {
     const hooks = Array.isArray(plugin.hooks) ? (plugin.hooks as string[]) : [];
@@ -194,19 +219,21 @@ export async function processOutboundWebhook(job: Job, deps: WorkerDeps) {
       signal: AbortSignal.timeout(15000),
     });
 
-    await sql`
-      INSERT INTO webhook_deliveries (workspace_id, plugin_key, hook_name, target_url, status, http_status, attempt_count, message)
-      VALUES (
-        ${workspaceId},
-        ${plugin.plugin_key},
-        ${hookName},
-        ${targetUrl},
-        ${response.ok ? "success" : "failed"},
-        ${response.status},
-        ${job.attemptsMade + 1},
-        ${response.ok ? "Delivered" : `HTTP ${response.status}`}
-      )
-    `;
+    await withPlatformTx(sql, async (tx) => {
+      await tx`
+        INSERT INTO webhook_deliveries (workspace_id, plugin_key, hook_name, target_url, status, http_status, attempt_count, message)
+        VALUES (
+          ${workspaceId},
+          ${plugin.plugin_key},
+          ${hookName},
+          ${targetUrl},
+          ${response.ok ? "success" : "failed"},
+          ${response.status},
+          ${job.attemptsMade + 1},
+          ${response.ok ? "Delivered" : `HTTP ${response.status}`}
+        )
+      `;
+    });
 
     if (!response.ok) {
       throw new Error(`Webhook target returned HTTP ${response.status}`);
@@ -223,13 +250,14 @@ export async function processCommerceSync(job: Job, deps: WorkerDeps) {
     event?: { topic: string; externalEntityId: string };
   };
   const { sql, redis, logger } = deps;
-  await sql`SELECT set_config('app.platform_bypass', 'true', false)`;
 
-  await sql`
-    UPDATE store_integrations
-    SET last_synced_at = NOW(), last_error = NULL
-    WHERE id = ${integrationId} AND workspace_id = ${workspaceId}
-  `;
+  await withPlatformTx(sql, async (tx) => {
+    await tx`
+      UPDATE store_integrations
+      SET last_synced_at = NOW(), last_error = NULL
+      WHERE id = ${integrationId} AND workspace_id = ${workspaceId}
+    `;
+  });
 
   logger.info({ workspaceId, storeId, platform, topic: event?.topic || "manual" }, "Commerce sync completed");
 
@@ -275,11 +303,12 @@ export async function processNotificationEmail(job: Job, deps: WorkerDeps) {
 
 export async function processMaintenance(_job: Job, deps: WorkerDeps) {
   const { sql, logger } = deps;
-  const retentionDays = Math.max(7, Number(process.env.PIXEL_RETENTION_DAYS || 90));
-  await sql`SELECT set_config('app.platform_bypass', 'true', false)`;
+  const retentionDays = Math.max(7, Math.min(3650, Math.floor(Number(process.env.PIXEL_RETENTION_DAYS || 90))));
 
-  await sql.unsafe(`DELETE FROM pixel_events WHERE created_at < NOW() - INTERVAL '${retentionDays} days'`);
-  await sql`DELETE FROM sessions WHERE expires_at < NOW() OR (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '7 days')`;
+  await withPlatformTx(sql, async (tx) => {
+    await tx`DELETE FROM pixel_events WHERE created_at < NOW() - (${retentionDays} * INTERVAL '1 day')`;
+    await tx`DELETE FROM sessions WHERE expires_at < NOW() OR (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '7 days')`;
+  });
 
   logger.info({ retentionDays }, "Maintenance sweep completed (pixel_events + expired sessions pruned)");
 }

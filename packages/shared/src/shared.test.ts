@@ -18,6 +18,7 @@ import {
   canTransitionOrderStatus,
   isDeliveredOrderStatus,
   isReturnedOrderStatus,
+  normalizePgUrl,
 } from "./index";
 
 test("RBAC grants finance:read to staff only when explicitly assigned and supports legacy keys", () => {
@@ -95,4 +96,28 @@ test("CSV parser handles quoted commas, BOM, and escaped quotes", () => {
   assert.equal(parsed.rows[0].Title, 'Leather Bag, "Tan"');
   assert.equal(parsed.rows[0].SKU, "BAG-01");
   assert.equal(parsed.rows[0].Price, "129.50");
+});
+
+test("normalizePgUrl handles Neon pooler, direct DDL rewrite, channel_binding, and local PG", () => {
+  const pooler = normalizePgUrl(
+    "postgresql://u:p@ep-abc-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require",
+  );
+  assert.equal(pooler.needsSsl, true);
+  assert.equal(pooler.isPooler, true);
+  assert.equal(pooler.prepare, false);
+  assert.equal(pooler.url.includes("channel_binding"), false);
+
+  const direct = normalizePgUrl(
+    "postgresql://u:p@ep-abc-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require",
+    { direct: true },
+  );
+  assert.equal(direct.needsSsl, true);
+  assert.equal(direct.isPooler, false);
+  assert.equal(direct.prepare, true);
+  assert.equal(direct.url.includes("-pooler."), false);
+
+  const local = normalizePgUrl("postgresql://commerce_app:secret@localhost:5432/commerce_os");
+  assert.equal(local.needsSsl, false);
+  assert.equal(local.isPooler, false);
+  assert.equal(local.prepare, true);
 });

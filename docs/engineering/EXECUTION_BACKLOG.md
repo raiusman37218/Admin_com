@@ -6,22 +6,22 @@
 ---
 
 ## Pre-Phase 1 Gate: Git Baseline Checkpoint
-- **[GIT-01]** Inspect and checkpoint the current uncommitted working tree on `feat/saas-platform-option-b` (with user approval) before modifying any source code, and archive/remove obsolete `.env.local` legacy Supabase keys so they are not accidentally loaded by `env.ts`.
+- ~~**[GIT-01]**~~ **[DONE — commit `759f498`]** Established baseline checkpoint commit on `feat/saas-platform-option-b` (with `.env` and `.env.local` verified gitignored).
 
 ---
 
-## PHASE 1 — Project Stabilization
+## PHASE 1 — Project Stabilization *(COMPLETED)*
 *Goal: Reliable local/staging startup, clean database tooling, working Redis/R2/worker connectivity, and verified environment configuration.*
 
-| ID | Priority | Task | Target Files | Acceptance Criteria |
+| ID | Priority | Status | Task | Target Files |
 |---|---|---|---|---|
-| **P1-01** | P0 | **Fix Worker `.env` loading, Neon/TLS DB connection (`normalizePgConnection`), and transaction-scoped RLS bypass** | `apps/worker/src/main.ts`, `apps/worker/src/processors/worker-handlers.ts`, `packages/shared` (or shared pg helper) | Worker loads `.env`, connects cleanly to Neon/managed PG and local PG, never calls session-level `set_config(..., false)` on a connection pool, and rejects default master key in production. |
-| **P1-02** | P0 | **Remove runtime auto-DDL from `DatabaseService.onModuleInit()` & harden `run-migrations.ts`** | `apps/api/src/db/index.ts`, `apps/api/src/db/run-migrations.ts`, `apps/api/src/db/pg-url.ts` | Remove `ALTER TABLE` from API boot; wrap each SQL migration + `_commerce_os_migrations` insert in a single transaction with `pg_advisory_lock`; fix `pg-url.ts` `prepare` flag (`!isPooler`); reconcile Drizzle `_journal.json` or formalize SQL migration workflow. |
-| **P1-03** | P0 | **Wire real Pino structured logging & unhandled exception logging** | `apps/api/src/main.ts`, `apps/api/src/common/filters/http-exception.filter.ts` | All unhandled 500 errors log structured JSON with `requestId` and stack trace while sanitizing client responses; secret headers/fields redacted. |
-| **P1-04** | P1 | **Fix Redis & BullMQ reconnection strategy + SSE Pub/Sub refcounting** | `apps/api/src/common/redis.service.ts`, `apps/api/src/common/queues.service.ts` | Bounded exponential reconnect instead of permanent disconnect after 2–3 failures; atomic Lua script for rate-limit `INCR`+`EXPIRE`; bounded `memoryRateBuckets` cap; channel subscriber refcount so 1 client disconnect never unsubscribes sibling users in the same workspace. |
-| **P1-05** | P1 | **Fix `R2StorageService` error types, local dev upload behavior, and `HealthController` diagnostics** | `apps/api/src/common/r2-storage.service.ts`, `apps/api/src/modules/uploads/uploads.controller.ts`, `apps/api/src/modules/health/health.controller.ts` | Throw `BadRequestException`/`ServiceUnavailableException` instead of raw `Error`; accurately report R2 availability in `system-health`; query real `pg_class` RLS status and current role `rolbypassrls` in `securityAudit` instead of hardcoded `"ok"`. |
-| **P1-06** | P1 | **Fix Next.js API Proxy (`HEAD` export, SSE `request.signal` abort, error contract)** | `apps/web/app/api/v1/[...path]/route.js`, `apps/web/lib/apiClient.js` | Export `HEAD`, pass `signal: request.signal` to upstream `fetch`, set `X-Accel-Buffering: no` for SSE responses, and add shared `extractApiError()` helper in `apiClient.js`. |
-| **P1-07** | P2 | **Harden `seed.ts` & `.env.example`** | `apps/api/src/db/seed.ts`, `.env.example` | Block `seed.ts` in `NODE_ENV=production`, stop printing plaintext password, fix owner role lookup on re-runs, align seeded order statuses to canonical snake_case, and document non-superuser `commerce_app` DB role setup. |
+| **P1-01** | P0 | **DONE** | **Fix Worker `.env` loading, Neon/TLS DB connection (`normalizePgUrl`), and transaction-scoped RLS bypass** | `packages/shared/src/pg-connection.ts`, `apps/worker/src/main.ts`, `apps/worker/src/processors/worker-handlers.ts` |
+| **P1-02** | P0 | **DONE** | **Remove runtime auto-DDL from `DatabaseService.onModuleInit()`, harden `run-migrations.ts` (advisory lock + atomic tx + checksums), fix `pg-url.ts` `prepare` flag** | `apps/api/src/db/index.ts`, `apps/api/src/db/run-migrations.ts`, `apps/api/src/db/pg-url.ts` |
+| **P1-03** | P0 | **DONE** | **Wire Pino structured logging & unhandled exception logging** | `apps/api/src/common/filters/http-exception.filter.ts` |
+| **P1-04** | P1 | **DONE** | **Fix Redis & BullMQ reconnection strategy, atomic Lua rate limit, memory cap & SSE Pub/Sub refcounting** | `apps/api/src/common/redis.service.ts`, `apps/api/src/common/queues.service.ts` |
+| **P1-05** | P1 | **DONE** | **Fix `R2StorageService` HTTP exceptions + strict AVIF check + real live `HealthController` RLS/secret diagnostics** | `apps/api/src/common/r2-storage.service.ts`, `apps/api/src/modules/uploads/uploads.controller.ts`, `apps/api/src/modules/health/health.controller.ts` |
+| **P1-06** | P1 | **DONE** | **Fix Next.js API Proxy (`HEAD`, SSE `request.signal` abort, `X-Accel-Buffering`) & add `extractApiError()`** | `apps/web/app/api/v1/[...path]/route.js`, `apps/web/lib/apiClient.js` |
+| **P1-07** | P2 | **DONE** | **Harden `seed.ts` (prod guard, no plaintext password log, owner role lookup, canonical statuses) & update `.env.example`** | `apps/api/src/db/seed.ts`, `.env.example` |
 
 ---
 

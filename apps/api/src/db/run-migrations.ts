@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import postgres from "postgres";
 import { getEnv } from "../config/env";
 import { normalizePgConnection } from "./pg-url";
+
+const MIGRATION_ADVISORY_LOCK_ID = 72839104;
 
 async function run() {
   const env = getEnv();
@@ -10,14 +13,20 @@ async function run() {
   const conn = normalizePgConnection(dbUrl, { direct: true, max: 1 });
   const sql = postgres(conn.url, conn.options);
 
+  let lockAcquired = false;
   try {
+    await sql`SELECT pg_advisory_lock(${MIGRATION_ADVISORY_LOCK_ID})`;
+    lockAcquired = true;
+
     await sql`
       CREATE TABLE IF NOT EXISTS _commerce_os_migrations (
         id serial PRIMARY KEY,
         filename text NOT NULL UNIQUE,
+        checksum text,
         applied_at timestamptz NOT NULL DEFAULT now()
       )
     `;
+    await sql`ALTER TABLE _commerce_os_migrations ADD COLUMN IF NOT EXISTS checksum text`;
 
     const drizzleDir = path.resolve(__dirname, "../../drizzle");
     if (!existsSync(drizzleDir)) {
@@ -30,19 +39,47 @@ async function run() {
       .sort();
 
     for (const file of files) {
-      const existing = await sql`SELECT 1 FROM _commerce_os_migrations WHERE filename = ${file}`;
+      const content = readFileSync(path.join(drizzleDir, file), "utf8");
+      const checksum = createHash("sha256").update(content).digest("hex");
+
+      const existing = await sql`
+        SELECT filename, checksum
+        FROM _commerce_os_migrations
+        WHERE filename = ${file}
+        LIMIT 1
+      `;
       if (existing.length > 0) {
+        const storedChecksum = existing[0].checksum ? String(existing[0].checksum) : null;
+        if (storedChecksum && storedChecksum !== checksum) {
+          console.warn(
+            `[warn] ${file} already applied but file checksum changed (stored=${storedChecksum.slice(0, 12)}, current=${checksum.slice(0, 12)})`,
+          );
+        } else if (!storedChecksum) {
+          await sql`
+            UPDATE _commerce_os_migrations
+            SET checksum = ${checksum}
+            WHERE filename = ${file}
+          `;
+        }
         console.log(`[skip] ${file} already applied`);
         continue;
       }
-      const content = readFileSync(path.join(drizzleDir, file), "utf8");
+
       console.log(`[apply] ${file}...`);
-      await sql.unsafe(content);
-      await sql`INSERT INTO _commerce_os_migrations (filename) VALUES (${file})`;
+      await sql.begin(async (tx) => {
+        await tx.unsafe(content);
+        await tx`
+          INSERT INTO _commerce_os_migrations (filename, checksum)
+          VALUES (${file}, ${checksum})
+        `;
+      });
       console.log(`[ok] ${file}`);
     }
   } finally {
-    await sql.end();
+    if (lockAcquired) {
+      await sql`SELECT pg_advisory_unlock(${MIGRATION_ADVISORY_LOCK_ID})`.catch(() => {});
+    }
+    await sql.end({ timeout: 5 });
   }
 }
 

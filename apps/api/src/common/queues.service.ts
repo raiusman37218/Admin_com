@@ -1,10 +1,12 @@
-import { Injectable, OnModuleDestroy } from "@nestjs/common";
+import { Injectable, Logger, OnModuleDestroy } from "@nestjs/common";
 import { Queue } from "bullmq";
 import { QUEUE_NAMES } from "@commerce-os/shared";
 import { getEnv } from "../config/env";
 
 @Injectable()
 export class QueuesService implements OnModuleDestroy {
+  private readonly logger = new Logger(QueuesService.name);
+  private lastErrorLogAt = 0;
   public readonly courierSync: Queue;
   public readonly commerceSync: Queue;
   public readonly outboundWebhooks: Queue;
@@ -12,14 +14,16 @@ export class QueuesService implements OnModuleDestroy {
   public readonly maintenance: Queue;
 
   constructor() {
+    const env = getEnv();
+    const isTest = env.NODE_ENV === "test";
     const connection = {
-      url: getEnv().REDIS_URL,
+      url: env.REDIS_URL,
       maxRetriesPerRequest: null,
       connectTimeout: 1500,
       enableOfflineQueue: false,
       retryStrategy(times: number) {
-        if (times > 2) return null;
-        return Math.min(times * 250, 500);
+        if (isTest && times > 2) return null;
+        return Math.min(times * 1000, 15_000);
       },
     };
     const defaultJobOptions = {
@@ -42,7 +46,13 @@ export class QueuesService implements OnModuleDestroy {
       this.notifications,
       this.maintenance,
     ]) {
-      q.on("error", () => {});
+      q.on("error", (err) => {
+        const now = Date.now();
+        if (now - this.lastErrorLogAt > 60_000) {
+          this.lastErrorLogAt = now;
+          this.logger.warn(`BullMQ queue (${q.name}) broker warning: ${err.message}`);
+        }
+      });
     }
   }
 

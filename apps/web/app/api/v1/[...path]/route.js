@@ -34,13 +34,17 @@ async function proxyRequest(request, context) {
         body: bodyBuffer && bodyBuffer.length > 0 ? bodyBuffer : undefined,
         redirect: "manual",
         cache: "no-store",
+        signal: request.signal,
       });
       break;
     } catch (err) {
+      if (request.signal?.aborted) {
+        return new Response(null, { status: 499 });
+      }
       lastErr = err;
       if (attempt === maxAttempts) {
         return NextResponse.json(
-          { error: { message: "Upstream API connection failed", code: "UPSTREAM_UNREACHABLE" } },
+          { success: false, error: "Upstream API connection failed", code: "UPSTREAM_UNREACHABLE" },
           { status: 502 },
         );
       }
@@ -50,7 +54,7 @@ async function proxyRequest(request, context) {
 
   if (!upstream) {
     return NextResponse.json(
-      { error: { message: lastErr?.message || "Upstream proxy error", code: "UPSTREAM_UNREACHABLE" } },
+      { success: false, error: lastErr?.message || "Upstream proxy error", code: "UPSTREAM_UNREACHABLE" },
       { status: 502 },
     );
   }
@@ -64,6 +68,11 @@ async function proxyRequest(request, context) {
     responseHeaders.set(key, value);
   }
 
+  if ((upstream.headers.get("content-type") || "").includes("text/event-stream")) {
+    responseHeaders.set("cache-control", "no-cache, no-transform");
+    responseHeaders.set("x-accel-buffering", "no");
+  }
+
   const cookies = typeof upstream.headers.getSetCookie === "function"
     ? upstream.headers.getSetCookie()
     : [];
@@ -71,7 +80,7 @@ async function proxyRequest(request, context) {
     responseHeaders.append("set-cookie", c);
   }
 
-  return new Response(upstream.body, {
+  return new Response(method === "HEAD" ? null : upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,
     headers: responseHeaders,
@@ -79,6 +88,9 @@ async function proxyRequest(request, context) {
 }
 
 export async function GET(request, context) {
+  return proxyRequest(request, context);
+}
+export async function HEAD(request, context) {
   return proxyRequest(request, context);
 }
 export async function POST(request, context) {
