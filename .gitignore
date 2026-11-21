@@ -1,11 +1,11 @@
 node_modules
+dist
 .next
 .next-*/
 .npm-cache/
+.env
 .env*.local
-public/product-uploads/
-data/admin-users.json
 *.log
-dev-*.log
-prod-*.log
 scratch/
+coverage/
+.turbo/

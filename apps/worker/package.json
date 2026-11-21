@@ -1,0 +1,23 @@
+{
+  "name": "@commerce-os/worker",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@commerce-os/shared": "*",
+    "bullmq": "^5.41.0",
+    "ioredis": "^5.6.0",
+    "nodemailer": "^9.0.3",
+    "pino": "^9.6.0",
+    "postgres": "^3.4.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.5",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

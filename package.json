@@ -1,19 +1,28 @@
 {
-  "name": "nexora-store",
+  "name": "commerce-os-platform",
   "version": "1.0.0",
   "private": true,
+  "description": "Standalone Multi-Tenant E-commerce Management Platform (Modular Monolith + Dedicated Worker)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start"
+    "dev:api": "npm run dev --workspace=@commerce-os/api",
+    "dev:worker": "npm run dev --workspace=@commerce-os/worker",
+    "dev:web": "npm run dev --workspace=@commerce-os/web",
+    "build": "npm run build --workspace=@commerce-os/shared && npm run build --workspace=@commerce-os/api && npm run build --workspace=@commerce-os/worker && npm run build --workspace=@commerce-os/web",
+    "build:shared": "npm run build --workspace=@commerce-os/shared",
+    "build:api": "npm run build --workspace=@commerce-os/api",
+    "build:worker": "npm run build --workspace=@commerce-os/worker",
+    "build:web": "npm run build --workspace=@commerce-os/web",
+    "db:generate": "npm run db:generate --workspace=@commerce-os/api",
+    "db:migrate": "npm run db:migrate --workspace=@commerce-os/api",
+    "db:seed": "npm run db:seed --workspace=@commerce-os/api",
+    "db:migrate-legacy": "npm run db:migrate-legacy --workspace=@commerce-os/api",
+    "test": "npm run test --workspace=@commerce-os/shared && npm run test --workspace=@commerce-os/api"
   },
-  "dependencies": {
-    "color-namer": "^1.4.0",
-    "lucide-react": "^0.468.0",
-    "next": "^15.1.3",
-    "nodemailer": "^9.0.3",
-    "react": "^19.0.0",
-    "react-colorful": "^5.8.1",
-    "react-dom": "^19.0.0"
+  "engines": {
+    "node": ">=20.0.0"
   }
 }
