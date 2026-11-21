@@ -23,7 +23,14 @@ const QUICK_ROUTES = [
   { section: "Settings", label: "Settings, Team & Audit Logs", keywords: "settings workspace store team roles audit health", icon: Settings },
 ];
 
-export default function CommandPalette({ isOpen, onClose, onNavigate, onOpenOrder, manufacturingEnabled = false }) {
+export default function CommandPalette({
+  isOpen,
+  onClose,
+  onNavigate,
+  onOpenOrder,
+  manufacturingEnabled = false,
+  canNavigateSection,
+}) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState({ orders: [], products: [], customers: [] });
   const [searching, setSearching] = useState(false);
@@ -80,7 +87,11 @@ export default function CommandPalette({ isOpen, onClose, onNavigate, onOpenOrde
     ...(manufacturingEnabled
       ? [{ section: "Price Calculator", label: "Margin & Cost Calculator", keywords: "calculator margin cost", icon: FileText }]
       : []),
-  ].filter((r) => !qLower || `${r.label} ${r.keywords}`.toLowerCase().includes(qLower));
+  ].filter(
+    (r) =>
+      (!canNavigateSection || canNavigateSection(r.section)) &&
+      (!qLower || `${r.label} ${r.keywords}`.toLowerCase().includes(qLower))
+  );
 
   return (
     <div

@@ -26303,11 +26303,9 @@ html {
 
 
 /* ============================================================================
-   CommerceOS Standalone SaaS Layout Overrides (WorkspaceBar + Clean Brand)
+   CommerceOS Standalone SaaS Layout Overrides (Clean Brand)
    ============================================================================ */
 .adminSidebar {
-  top: 46px !important;
-  height: calc(100vh - 46px) !important;
   z-index: 50 !important;
 }
 
@@ -26331,10 +26329,6 @@ html {
   padding: 0 !important;
   margin: 0 !important;
   box-shadow: none !important;
-}
-
-.adminMain {
-  min-height: calc(100vh - 46px) !important;
 }
 
 .shopifyTableWrap,

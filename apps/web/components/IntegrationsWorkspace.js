@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, KeyRound, Plug, RefreshCw, Shield, Trash2 } from "lucide-react";
-import { apiFetch } from "../lib/apiClient";
+import { apiFetch, extractApiError } from "../lib/apiClient";
 import { useTenant } from "../lib/tenantContext";
 
 export default function IntegrationsWorkspace() {
@@ -61,11 +61,11 @@ export default function IntegrationsWorkspace() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to connect integration.");
+      if (!res.ok) throw new Error(extractApiError(data, "Failed to connect integration."));
       setStatusMessage(
         data.verified
           ? `Connected ${platform} (${data.shopName || externalDomain}). Credentials encrypted with AES-256-GCM.`
-          : `Saved ${platform}, verification warning: ${data.error || "Check credentials"}`,
+          : `Saved ${platform}, verification warning: ${extractApiError(data, "Check credentials")}`,
       );
       setAccessToken("");
       setApiSecret("");
@@ -87,7 +87,7 @@ export default function IntegrationsWorkspace() {
         body: JSON.stringify({ entities: ["products", "orders", "customers"] }),
       });
       const data = await res.json();
-      setStatusMessage(res.ok ? `Sync job #${data.jobId} queued in BullMQ worker.` : data.error);
+      setStatusMessage(res.ok ? `Sync job #${data.jobId} queued in BullMQ worker.` : extractApiError(data, "Sync request failed."));
     } finally {
       setBusy(false);
     }
@@ -97,6 +97,7 @@ export default function IntegrationsWorkspace() {
     e.preventDefault();
     if (!keyName.trim()) return;
     setBusy(true);
+    setStatusMessage("");
     try {
       const res = await apiFetch("/api/v1/api-keys", {
         method: "POST",
@@ -104,11 +105,17 @@ export default function IntegrationsWorkspace() {
         body: JSON.stringify({ name: keyName.trim(), storeId: tenant?.activeStore?.id || null }),
       });
       const data = await res.json();
-      if (res.ok && data.apiKey?.secretKeyOnce) {
+      if (!res.ok) {
+        setStatusMessage(extractApiError(data, "Unable to create API key."));
+        return;
+      }
+      if (data.apiKey?.secretKeyOnce) {
         setRevealedKey(data.apiKey.secretKeyOnce);
         setKeyName("");
         await loadAll();
       }
+    } catch (err) {
+      setStatusMessage(err?.message || "Unable to create API key.");
     } finally {
       setBusy(false);
     }

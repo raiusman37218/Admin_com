@@ -10,7 +10,6 @@ import {
   Trash2, TrendingUp, WalletCards, X,
 } from "lucide-react";
 import FinanceOverview from "./finance/FinanceOverview";
-import "../app/finance-overview.css";
 
 const PERIODS = [
   ["all", "All time"],
@@ -136,7 +135,7 @@ function Table({ head, children, empty, colSpan }) {
   );
 }
 
-export default function FinanceWorkspace({ currentAdminUser, showTitle = true }) {
+export default function FinanceWorkspace({ currentAdminUser, showTitle = true, initialTab = "overview" }) {
   const canAccessFinance = useMemo(() => {
     if (!currentAdminUser) return true;
     const role = String(currentAdminUser.role || currentAdminUser.roleSlug || "").toLowerCase();
@@ -144,7 +143,12 @@ export default function FinanceWorkspace({ currentAdminUser, showTitle = true })
     const perms = Array.isArray(currentAdminUser.permissions) ? currentAdminUser.permissions : [];
     return perms.includes("finance:read") || perms.includes("finance");
   }, [currentAdminUser]);
-  const [tab, setTab] = useState("overview");
+  const [tab, setTab] = useState(initialTab || "overview");
+  useEffect(() => {
+    if (initialTab && TABS.some(([key]) => key === initialTab)) {
+      setTab(initialTab);
+    }
+  }, [initialTab]);
   const [period, setPeriod] = useState("all");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");

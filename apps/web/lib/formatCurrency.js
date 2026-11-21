@@ -24,9 +24,15 @@ export function getCurrencySymbol(overrideCode) {
 
 export function formatTenantMoney(value = 0, overrideCode) {
   const code = (overrideCode || getActiveCurrencyCode()).toUpperCase();
-  const n = Math.round(Number(value || 0));
+  const raw = Number(value || 0);
+  const n = Number.isFinite(raw) ? raw : 0;
   const sign = n < 0 ? "-" : "";
-  const abs = Math.abs(Number.isFinite(n) ? n : 0).toLocaleString("en-US");
+  const absNum = Math.abs(n);
+  const hasFraction = Math.abs(absNum - Math.trunc(absNum)) >= 0.005;
+  const abs = absNum.toLocaleString("en-US", {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: 2,
+  });
   const sym = SYMBOLS[code] || `${code} `;
   return `${sign}${sym}${abs}`;
 }

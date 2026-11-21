@@ -14,8 +14,10 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch, extractApiError } from "../../lib/apiClient";
+import { useTenant } from "../../lib/tenantContext";
 
 export default function NotificationsAndSecurityDrawer() {
+  const tenant = useTenant();
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("notifications"); // "notifications" | "onboarding" | "security"
   const [unreadCount, setUnreadCount] = useState(0);
@@ -66,6 +68,15 @@ export default function NotificationsAndSecurityDrawer() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!tenant?.subscribeRealtime) return undefined;
+    return tenant.subscribeRealtime((evt) => {
+      if (evt?.type === "notification.created") {
+        loadData();
+      }
+    });
+  }, [tenant, loadData]);
 
   async function handleMarkAllRead() {
     setBusy(true);
