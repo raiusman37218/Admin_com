@@ -1,4 +1,5 @@
-import { Controller, Get } from "@nestjs/common";
+import { Controller, Get, ServiceUnavailableException } from "@nestjs/common";
+import { isPlaceholderSecret } from "@commerce-os/shared";
 import { getEnv } from "../../config/env";
 import { DatabaseService } from "../../db";
 import { RedisService } from "../../common/redis.service";
@@ -16,16 +17,55 @@ export class HealthController {
     private readonly queues: QueuesService,
   ) {}
 
-  /** Public minimal liveness probe for Docker / Coolify / Cloudflare load balancers. */
+  /** Public process liveness probe (zero external I/O) for container restart checks. */
+  @Get("health/live")
+  @PublicRoute()
+  live() {
+    return {
+      status: "ok",
+      service: "commerce-os-api",
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  /** Public DB-backed health probe returning HTTP 503 when PostgreSQL is degraded. */
   @Get("health")
   @PublicRoute()
   async liveness() {
+    const env = getEnv();
     const db = await this.dbService.ping();
-    return {
+    const payload = {
       status: db.ok ? "ok" : "degraded",
       service: "commerce-os-api",
+      uptimeSeconds: Math.round(process.uptime()),
+      release: env.APP_RELEASE || null,
       timestamp: new Date().toISOString(),
     };
+    if (!db.ok) {
+      throw new ServiceUnavailableException(payload);
+    }
+    return payload;
+  }
+
+  /** Public readiness probe for load balancers / Coolify / Docker Compose without leaking internals. */
+  @Get("health/ready")
+  @PublicRoute()
+  async readiness() {
+    const [db, redis] = await Promise.all([this.dbService.ping(), this.redis.ping()]);
+    const payload = {
+      status: db.ok ? "ready" : "not_ready",
+      service: "commerce-os-api",
+      checks: {
+        database: db.ok ? "ok" : "error",
+        redis: redis.ok ? "ok" : "fallback",
+      },
+      timestamp: new Date().toISOString(),
+    };
+    if (!db.ok) {
+      throw new ServiceUnavailableException(payload);
+    }
+    return payload;
   }
 
   /** Deep infrastructure diagnostics for workspace admins. */
@@ -78,6 +118,15 @@ export class HealthController {
           ? "Workers active"
           : "Queue broker offline — critical actions execute synchronously",
       },
+      {
+        id: "smtp",
+        name: "Transactional Email (SMTP)",
+        status: env.SMTP_HOST ? "ok" : "warning",
+        latencyMs: 0,
+        detail: env.SMTP_HOST
+          ? `Configured (${env.SMTP_HOST}:${env.SMTP_PORT})`
+          : "SMTP_HOST not configured — worker email jobs will defer/fail until configured",
+      },
     ];
 
     const rlsStatus = rlsDiag.error
@@ -95,8 +144,8 @@ export class HealthController {
           ? `${rlsDiag.enforcedTables} tables protected; missing FORCE RLS on: ${rlsDiag.unprotectedTenantTables.join(", ")}`
           : `FORCE RLS active on all ${rlsDiag.enforcedTables} tenant tables under role '${rlsDiag.currentRole}'`;
 
-    const hasDevMasterKey = env.ENCRYPTION_MASTER_KEY.startsWith("0123456789abcdef");
-    const hasDevAuthSecret = env.AUTH_SECRET.startsWith("dev-only");
+    const hasDevMasterKey = isPlaceholderSecret(env.ENCRYPTION_MASTER_KEY);
+    const hasDevAuthSecret = isPlaceholderSecret(env.AUTH_SECRET);
 
     const securityAudit = [
       {
@@ -110,16 +159,16 @@ export class HealthController {
         name: "Credential Envelope Encryption",
         status: hasDevMasterKey ? "warning" : "ok",
         detail: hasDevMasterKey
-          ? "Using default development ENCRYPTION_MASTER_KEY — replace before production"
-          : "AES-256-GCM configured with custom master key",
+          ? "Using default/placeholder ENCRYPTION_MASTER_KEY — replace before production"
+          : "AES-256-GCM configured with strong master key",
       },
       {
         id: "sessions",
         name: "Revocable Session Store",
         status: hasDevAuthSecret ? "warning" : "ok",
         detail: hasDevAuthSecret
-          ? "Using default development AUTH_SECRET — replace before production"
-          : "PostgreSQL-backed HTTP-only sessions with custom signing secret",
+          ? "Using default/placeholder AUTH_SECRET — replace before production"
+          : "PostgreSQL-backed HTTP-only sessions with strong signing secret",
       },
       {
         id: "csrf",
@@ -164,6 +213,12 @@ export class HealthController {
         status: secFailed > 0 ? "error" : secWarnings > 0 ? "warning" : "ok",
       },
       securityAudit,
+      observability: {
+        logLevel: env.LOG_LEVEL || (env.NODE_ENV === "production" ? "info" : "debug"),
+        sentryConfigured: Boolean(env.SENTRY_DSN),
+        alertWebhookConfigured: Boolean(env.ERROR_ALERT_WEBHOOK_URL),
+        release: env.APP_RELEASE || null,
+      },
       services: {
         postgresql: db,
         rls: rlsDiag,

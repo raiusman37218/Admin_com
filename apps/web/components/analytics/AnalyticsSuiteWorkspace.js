@@ -24,17 +24,17 @@ import { apiFetch } from "../../lib/apiClient";
 import { formatTenantMoney, getActiveCurrencyCode } from "../../lib/formatCurrency";
 
 const REPORT_TABS = [
-  { id: "salesOverTime", label: "1. Sales Over Time", icon: TrendingUp },
-  { id: "orderFunnel", label: "2. Order Funnel", icon: Layers },
-  { id: "codAndRtoByCity", label: "3. COD & RTO by City", icon: Globe },
-  { id: "productPerformance", label: "4. SKU Performance", icon: BarChart3 },
-  { id: "categoryBreakdown", label: "5. Categories", icon: Layers },
-  { id: "inventoryValuation", label: "6. Inventory Valuation", icon: FileSpreadsheet },
-  { id: "customerCohorts", label: "7. Customer Cohorts", icon: Users },
-  { id: "courierSla", label: "8. Courier SLA", icon: Truck },
-  { id: "marketingRoas", label: "9. Marketing & ROAS", icon: TrendingUp },
-  { id: "returnsBreakdown", label: "10. Returns & Reasons", icon: RotateCcw },
-  { id: "pnlAndTaxSummary", label: "11. P&L, Tax & Order Profit", icon: Coins },
+  { id: "salesOverTime", label: "Sales Over Time", icon: TrendingUp },
+  { id: "orderFunnel", label: "Order Funnel", icon: Layers },
+  { id: "codAndRtoByCity", label: "COD & RTO by City", icon: Globe },
+  { id: "productPerformance", label: "SKU Performance", icon: BarChart3 },
+  { id: "categoryBreakdown", label: "Categories", icon: Layers },
+  { id: "inventoryValuation", label: "Inventory Valuation", icon: FileSpreadsheet },
+  { id: "customerCohorts", label: "Customer Cohorts", icon: Users },
+  { id: "courierSla", label: "Courier SLA", icon: Truck },
+  { id: "marketingRoas", label: "Marketing & ROAS", icon: TrendingUp },
+  { id: "returnsBreakdown", label: "Returns & Reasons", icon: RotateCcw },
+  { id: "pnlAndTaxSummary", label: "P&L, Tax & Profit", icon: Coins },
 ];
 
 function downloadCsv(filename, headers, rows) {
@@ -302,62 +302,34 @@ export default function AnalyticsSuiteWorkspace() {
   }
 
   return (
-    <div style={{ display: "grid", gap: "18px" }}>
-      {/* Header */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
+    <div className="wsScreenStack">
+      {/* Clean Page Header */}
+      <div className="wsPageHeader">
         <div>
-          <h1 style={{ margin: 0, fontSize: "22px", fontWeight: 700, color: "#0f172a" }}>
-            11-Report Analytics Suite &amp; Multi-Currency Finance
-          </h1>
-          <p style={{ margin: "2px 0 0", fontSize: "13px", color: "#64748b" }}>
-            Consolidated multi-currency reporting, SKU &amp; order-level profitability, tax/FX engines, and COD settlement reconciliation
-          </p>
+          <h1>Analytics &amp; Reports</h1>
+          <p>Multi-currency revenue, cohort retention, courier SLA, and order-level P&amp;L.</p>
         </div>
 
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+        <div className="wsSubTabBar" style={{ borderBottom: "none", paddingBottom: 0 }}>
           <button
             type="button"
+            className={`wsSubTab ${topView === "reports" ? "isActive" : ""}`}
             onClick={() => setTopView("reports")}
-            style={{
-              padding: "7px 14px",
-              borderRadius: "8px",
-              fontWeight: 700,
-              fontSize: "13px",
-              border: topView === "reports" ? "1px solid #4f46e5" : "1px solid #e2e8f0",
-              background: topView === "reports" ? "#eef2ff" : "#fff",
-              color: topView === "reports" ? "#3730a3" : "#334155",
-              cursor: "pointer",
-            }}
           >
-            <BarChart3 size={14} style={{ display: "inline", marginRight: "5px", verticalAlign: "middle" }} />
-            11 Analytics Reports
+            <BarChart3 size={14} /> Reports
           </button>
           <button
             type="button"
+            className={`wsSubTab ${topView === "financial_completeness" ? "isActive" : ""}`}
             onClick={() => setTopView("financial_completeness")}
-            style={{
-              padding: "7px 14px",
-              borderRadius: "8px",
-              fontWeight: 700,
-              fontSize: "13px",
-              border: topView === "financial_completeness" ? "1px solid #4f46e5" : "1px solid #e2e8f0",
-              background: topView === "financial_completeness" ? "#eef2ff" : "#fff",
-              color: topView === "financial_completeness" ? "#3730a3" : "#334155",
-              cursor: "pointer",
-            }}
           >
-            <CreditCard size={14} style={{ display: "inline", marginRight: "5px", verticalAlign: "middle" }} />
-            Payments, Tax, FX &amp; Reconciliation
+            <CreditCard size={14} /> Payments, Tax &amp; FX
           </button>
         </div>
       </div>
 
       {error && <div className="adminErrorBanner">{error}</div>}
-      {notice && (
-        <div style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: 600 }}>
-          {notice}
-        </div>
-      )}
+      {notice && <div className="wsNoticeBanner">{notice}</div>}
 
       {/* ================================================================= */}
       {/* VIEW 1: 11-REPORT ANALYTICS SUITE                                 */}
@@ -365,30 +337,21 @@ export default function AnalyticsSuiteWorkspace() {
       {topView === "reports" && (
         <>
           {/* Period & Consolidated Currency Controls */}
-          <section className="adminCard" style={{ padding: "14px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
-            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+          <section className="adminCard" style={{ padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+            <div className="wsSubTabBar" style={{ borderBottom: "none", paddingBottom: 0 }}>
               {[
                 { id: "today", label: "Today" },
-                { id: "7", label: "7 Days" },
-                { id: "30", label: "30 Days" },
-                { id: "90", label: "90 Days" },
-                { id: "all", label: "All Time" },
+                { id: "7", label: "7D" },
+                { id: "30", label: "30D" },
+                { id: "90", label: "90D" },
+                { id: "all", label: "All" },
                 { id: "custom", label: "Custom" },
               ].map((p) => (
                 <button
                   key={p.id}
                   type="button"
+                  className={`wsSubTab ${period === p.id ? "isActive" : ""}`}
                   onClick={() => setPeriod(p.id)}
-                  style={{
-                    padding: "5px 11px",
-                    borderRadius: "999px",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    border: period === p.id ? "1px solid #0f172a" : "1px solid #e2e8f0",
-                    background: period === p.id ? "#0f172a" : "#f8fafc",
-                    color: period === p.id ? "#fff" : "#334155",
-                    cursor: "pointer",
-                  }}
                 >
                   {p.label}
                 </button>
@@ -403,16 +366,16 @@ export default function AnalyticsSuiteWorkspace() {
             </div>
 
             <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-              <label style={{ fontSize: "12px", fontWeight: 600, color: "#475569", display: "flex", alignItems: "center", gap: "5px" }}>
-                Reporting Currency:
-                <select className="shopifyInput" style={{ width: "95px" }} value={baseCurrency} onChange={(e) => setBaseCurrency(e.target.value)}>
+              <label style={{ fontSize: "12px", fontWeight: 600, color: "#5b6478", display: "flex", alignItems: "center", gap: "6px" }}>
+                Currency
+                <select className="shopifyInput" style={{ width: "86px", height: "32px" }} value={baseCurrency} onChange={(e) => setBaseCurrency(e.target.value)}>
                   {["USD", "PKR", "AED", "SAR", "GBP", "EUR", "CAD", "AUD", "INR"].map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
               </label>
               <button type="button" className="shopifyRowBtn" onClick={exportActiveReportCsv}>
-                <Download size={13} /> Export CSV
+                <Download size={13} /> Export
               </button>
               <button type="button" className="shopifyRowBtn" onClick={() => window.print()}>
                 <Printer size={13} /> Print
@@ -423,42 +386,36 @@ export default function AnalyticsSuiteWorkspace() {
             </div>
           </section>
 
-          {/* 11 Report Selector Pills */}
-          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-            {REPORT_TABS.map((t) => {
-              const Icon = t.icon;
-              const active = activeReport === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setActiveReport(t.id)}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "5px",
-                    padding: "7px 12px",
-                    borderRadius: "8px",
-                    fontSize: "12.5px",
-                    fontWeight: active ? 700 : 600,
-                    border: active ? "1px solid #4f46e5" : "1px solid #e2e8f0",
-                    background: active ? "#eef2ff" : "#fff",
-                    color: active ? "#3730a3" : "#475569",
-                    cursor: "pointer",
-                  }}
-                >
-                  <Icon size={13} /> {t.label}
-                </button>
-              );
-            })}
-          </div>
+          {/* 2-Column Minimalist Reports Studio */}
+          <div className="wsSettingsShell">
+            <aside className="wsSettingsRail" aria-label="Analytics reports">
+              <div className="wsSettingsGroup">
+                <div className="wsSettingsGroupLabel">Reports</div>
+                {REPORT_TABS.map((t) => {
+                  const Icon = t.icon;
+                  const active = activeReport === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`wsSettingsNavBtn ${active ? "isActive" : ""}`}
+                      onClick={() => setActiveReport(t.id)}
+                    >
+                      <Icon size={14} />
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </aside>
 
-          {loading || !suiteData ? (
-            <div className="adminCard" style={{ padding: "36px", textAlign: "center", color: "#64748b" }}>
-              Computing 11 verified reports across store ledgers...
-            </div>
-          ) : (
-            <section className="adminCard" style={{ padding: "18px", display: "grid", gap: "16px" }}>
+            <div className="wsSettingsCanvas">
+              {loading || !suiteData ? (
+                <div className="adminCard" style={{ padding: "40px", textAlign: "center", color: "#5b6478" }}>
+                  Loading analytics report...
+                </div>
+              ) : (
+                <section className="adminCard" style={{ padding: "22px", display: "grid", gap: "18px" }}>
               {/* REPORT 1: SALES OVER TIME */}
               {activeReport === "salesOverTime" && r.salesOverTime && (
                 <>
@@ -811,8 +768,10 @@ export default function AnalyticsSuiteWorkspace() {
                   </div>
                 </div>
               )}
-            </section>
-          )}
+                </section>
+              )}
+            </div>
+          </div>
         </>
       )}
 
@@ -824,7 +783,7 @@ export default function AnalyticsSuiteWorkspace() {
           {/* 1. Record Order Payment */}
           <section className="adminCard" style={{ padding: "18px", display: "grid", gap: "12px" }}>
             <h3 style={{ margin: 0, fontSize: "16px", display: "flex", alignItems: "center", gap: "6px" }}>
-              <CreditCard size={16} /> Order Payments Ledger (`payments`)
+              <CreditCard size={16} /> Order Payments Ledger
             </h3>
             <form onSubmit={handleRecordPayment} style={{ display: "grid", gap: "10px" }}>
               <label className="shopifyFieldLabel">Order
@@ -897,7 +856,7 @@ export default function AnalyticsSuiteWorkspace() {
           {/* 2. Tax Rates & Multi-Currency FX Rates */}
           <section className="adminCard" style={{ padding: "18px", display: "grid", gap: "14px" }}>
             <h3 style={{ margin: 0, fontSize: "16px", display: "flex", alignItems: "center", gap: "6px" }}>
-              <Percent size={16} /> Tax Rules (`tax_rates`) &amp; FX Exchange Rates (`fx_rates`)
+              <Percent size={16} /> Tax Rules &amp; FX Exchange Rates
             </h3>
 
             <form onSubmit={handleSaveTaxRate} style={{ display: "grid", gap: "8px", background: "#f8fafc", padding: "12px", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
@@ -948,8 +907,8 @@ export default function AnalyticsSuiteWorkspace() {
             <h3 style={{ margin: 0, fontSize: "16px", display: "flex", alignItems: "center", gap: "6px" }}>
               <CheckCircle2 size={16} /> Courier COD Settlement Bank Reconciliation
             </h3>
-            <p style={{ margin: 0, fontSize: "12.5px", color: "#64748b" }}>
-              Reconcile courier CPR / settlement batches directly into your operating bank account ledger (`Unsettled COD orders: {finConfig?.unsettledCodCount || 0}`).
+            <p style={{ margin: 0, fontSize: "12.5px", color: "#5b6478" }}>
+              Reconcile courier settlement batches directly into your operating bank account ledger (Unsettled COD orders: {finConfig?.unsettledCodCount || 0}).
             </p>
             {(finConfig?.settlementBatches || []).length === 0 ? (
               <div style={{ padding: "18px", background: "#f8fafc", borderRadius: "8px", fontSize: "13px", color: "#64748b" }}>

@@ -107,7 +107,7 @@ export function CourierOperationsPanel() {
 
   const courierStatusVisual = [
     { label: "In process", value: inTransit, color: "#4777a8" },
-    { label: "Delivered", value: delivered, color: "#1d6840" },
+    { label: "Delivered", value: delivered, color: "#2447c5" },
     { label: "Delayed", value: delayed, color: "#d08a18" },
     { label: "Sync failed", value: failed, color: "#b73543" },
   ].filter((item) => item.value > 0);
@@ -118,7 +118,7 @@ export function CourierOperationsPanel() {
       map[key] = (map[key] || 0) + 1;
       return map;
     }, {})
-  ).map(([label, value], index) => ({ label, value, color: ["#1d6840", "#4777a8", "#c78b2b", "#8d2449"][index] || "#1d6840" }));
+  ).map(([label, value], index) => ({ label, value, color: ["#2447c5", "#4777a8", "#c78b2b", "#8d2449"][index] || "#2447c5" }));
 
   const statusLabel = (status) => String(status || "unassigned").replaceAll("_", " ");
 

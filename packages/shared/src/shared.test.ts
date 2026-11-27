@@ -1,3 +1,4 @@
+import http from "node:http";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -19,6 +20,10 @@ import {
   isDeliveredOrderStatus,
   isReturnedOrderStatus,
   normalizePgUrl,
+  isPlaceholderSecret,
+  parseSentryDsn,
+  redactSensitiveData,
+  createErrorReporter,
 } from "./index";
 
 test("RBAC grants finance:read to staff only when explicitly assigned and supports legacy keys", () => {
@@ -120,4 +125,136 @@ test("normalizePgUrl handles Neon pooler, direct DDL rewrite, channel_binding, a
   assert.equal(local.needsSsl, false);
   assert.equal(local.isPooler, false);
   assert.equal(local.prepare, true);
+});
+
+test("isPlaceholderSecret flags template/weak secrets and accepts strong random hex", () => {
+  assert.equal(isPlaceholderSecret(""), true);
+  assert.equal(isPlaceholderSecret("short"), true);
+  assert.equal(isPlaceholderSecret("dev-only-change-me-to-64-hex-chars-in-production"), true);
+  assert.equal(
+    isPlaceholderSecret("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+    true,
+  );
+  assert.equal(isPlaceholderSecret("replace_with_64_hex_char_random_secret"), true);
+  assert.equal(isPlaceholderSecret("change_me_strong_password_value"), true);
+  assert.equal(isPlaceholderSecret("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), true);
+
+  assert.equal(
+    isPlaceholderSecret("9f3e7b1c4d2a8056f1c9e3a4b7d2081f6e4c9a2b5d8013f7e2a6c4d9b1085f23"),
+    false,
+  );
+});
+
+test("parseSentryDsn parses standard and subpath Sentry DSNs", () => {
+  const std = parseSentryDsn("https://pubkey123@o456.ingest.sentry.io/789");
+  assert.deepEqual(std, {
+    endpointUrl: "https://o456.ingest.sentry.io/api/789/envelope/",
+    authHeader: "Sentry sentry_version=7, sentry_client=commerceos/1.0, sentry_key=pubkey123",
+    projectId: "789",
+  });
+
+  const subpath = parseSentryDsn("https://abc999@sentry.internal.company:8443/prefix/42/");
+  assert.deepEqual(subpath, {
+    endpointUrl: "https://sentry.internal.company:8443/prefix/api/42/envelope/",
+    authHeader: "Sentry sentry_version=7, sentry_client=commerceos/1.0, sentry_key=abc999",
+    projectId: "42",
+  });
+
+  assert.equal(parseSentryDsn(""), null);
+  assert.equal(parseSentryDsn("ftp://k@host/1"), null);
+  assert.equal(parseSentryDsn("https://host-without-key/1"), null);
+});
+
+test("createErrorReporter delivers redacted Sentry envelope and alert webhook and ignores transport failures", async () => {
+  const redacted = redactSensitiveData({
+    password: "p1",
+    nested: { apiToken: "t1", cookie: "c1", safe: "ok" },
+  }) as Record<string, unknown>;
+  assert.equal(redacted.password, "[REDACTED]");
+  assert.deepEqual(redacted.nested, { apiToken: "[REDACTED]", cookie: "[REDACTED]", safe: "ok" });
+
+  let capturedEnvelope: { url: string | undefined; auth: string | undefined; body: string } | null = null;
+  let capturedWebhook: { body: string } | null = null;
+
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      if (req.url === "/api/99/envelope/") {
+        capturedEnvelope = {
+          url: req.url,
+          auth: typeof req.headers["x-sentry-auth"] === "string" ? req.headers["x-sentry-auth"] : undefined,
+          body,
+        };
+        res.writeHead(200, { "content-type": "application/json" }).end('{"id":"ok"}');
+        return;
+      }
+      if (req.url === "/alert") {
+        capturedWebhook = { body };
+        res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  try {
+    const reporter = createErrorReporter({
+      service: "commerce-os-api",
+      environment: "production",
+      release: "v1.0.0",
+      sentryDsn: `http://testpubkey@127.0.0.1:${port}/99`,
+      alertWebhookUrl: `http://127.0.0.1:${port}/alert`,
+      timeoutMs: 2000,
+    });
+
+    assert.equal(reporter.isEnabled(), true);
+    const result = await reporter.captureException(new Error("Database connection boom"), {
+      requestId: "req-1",
+      password: "secret-password",
+      apiToken: "secret-api-token",
+      cookie: "commerce_os_session=xyz",
+    });
+
+    assert.deepEqual(result, { sentrySent: true, webhookSent: true });
+    assert.ok(capturedEnvelope);
+    assert.equal(
+      (capturedEnvelope as { auth?: string }).auth,
+      "Sentry sentry_version=7, sentry_client=commerceos/1.0, sentry_key=testpubkey",
+    );
+    const lines = (capturedEnvelope as { body: string }).body.trim().split("\n");
+    assert.equal(lines.length, 3);
+    const payload = JSON.parse(lines[2]) as Record<string, any>;
+    assert.equal(payload.environment, "production");
+    assert.equal(payload.release, "v1.0.0");
+    assert.equal(payload.tags.service, "commerce-os-api");
+    assert.equal(payload.exception.values[0].value, "Database connection boom");
+    assert.equal(payload.extra.requestId, "req-1");
+    assert.equal(payload.extra.password, "[REDACTED]");
+    assert.equal(payload.extra.apiToken, "[REDACTED]");
+    assert.equal(payload.extra.cookie, "[REDACTED]");
+
+    assert.ok(capturedWebhook);
+    const alertJson = JSON.parse((capturedWebhook as { body: string }).body) as Record<string, any>;
+    assert.equal(alertJson.service, "commerce-os-api");
+    assert.equal(alertJson.context.password, "[REDACTED]");
+
+    // Unreachable transport must resolve gracefully without throwing
+    const offlineReporter = createErrorReporter({
+      service: "commerce-os-api",
+      environment: "production",
+      sentryDsn: "http://pub@127.0.0.1:1/99",
+      alertWebhookUrl: "http://127.0.0.1:1/alert",
+      timeoutMs: 300,
+    });
+    const offlineResult = await offlineReporter.captureException(new Error("offline test"));
+    assert.deepEqual(offlineResult, { sentrySent: false, webhookSent: false });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

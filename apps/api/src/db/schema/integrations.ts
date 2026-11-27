@@ -248,3 +248,153 @@ export const messagingAccounts = pgTable(
   },
   (t) => [index("messaging_accounts_ws_idx").on(t.workspaceId, t.provider)],
 );
+
+export const crmAutomationRules = pgTable(
+  "crm_automation_rules",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    storeId: uuid("store_id").references(() => stores.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    triggerEvent: text("trigger_event").notNull(), // order_placed_cod | order_shipped | out_for_delivery | ndr_failed | order_delivered | abandoned_checkout
+    channel: text("channel").notNull().default("whatsapp"), // whatsapp | sms | email
+    messagingAccountId: uuid("messaging_account_id").references(() => messagingAccounts.id, {
+      onDelete: "set null",
+    }),
+    templateBody: text("template_body").notNull(),
+    delayMinutes: integer("delay_minutes").notNull().default(0),
+    isActive: boolean("is_active").notNull().default(true),
+    sentCount: integer("sent_count").notNull().default(0),
+    lastTriggeredAt: timestamp("last_triggered_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("crm_automation_rules_ws_trigger_idx").on(t.workspaceId, t.triggerEvent, t.isActive)],
+);
+
+export const crmCampaigns = pgTable(
+  "crm_campaigns",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    storeId: uuid("store_id").references(() => stores.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    channel: text("channel").notNull().default("whatsapp"), // whatsapp | sms | email
+    messagingAccountId: uuid("messaging_account_id").references(() => messagingAccounts.id, {
+      onDelete: "set null",
+    }),
+    segmentSlug: text("segment_slug").notNull().default("all"), // all | vip | returning | new | at_risk | opted_in | custom
+    subject: text("subject").notNull().default(""),
+    messageBody: text("message_body").notNull(),
+    couponCode: text("coupon_code"),
+    status: text("status").notNull().default("draft"), // draft | sending | sent | failed
+    recipientsCount: integer("recipients_count").notNull().default(0),
+    sentCount: integer("sent_count").notNull().default(0),
+    failedCount: integer("failed_count").notNull().default(0),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("crm_campaigns_ws_created_idx").on(t.workspaceId, t.createdAt)],
+);
+
+export const messageDispatches = pgTable(
+  "message_dispatches",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    storeId: uuid("store_id").references(() => stores.id, { onDelete: "cascade" }),
+    customerId: uuid("customer_id"),
+    orderId: uuid("order_id"),
+    campaignId: uuid("campaign_id").references(() => crmCampaigns.id, { onDelete: "set null" }),
+    automationRuleId: uuid("automation_rule_id").references(() => crmAutomationRules.id, {
+      onDelete: "set null",
+    }),
+    messagingAccountId: uuid("messaging_account_id").references(() => messagingAccounts.id, {
+      onDelete: "set null",
+    }),
+    channel: text("channel").notNull().default("whatsapp"), // whatsapp | sms | email
+    provider: text("provider").notNull().default("simulated"),
+    direction: text("direction").notNull().default("outbound"), // outbound | inbound
+    recipient: text("recipient").notNull().default(""),
+    body: text("body").notNull().default(""),
+    status: text("status").notNull().default("sent"), // queued | sent | delivered | failed | received
+    externalMessageId: text("external_message_id"),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("message_dispatches_ws_created_idx").on(t.workspaceId, t.createdAt),
+    index("message_dispatches_order_idx").on(t.orderId),
+  ],
+);
+
+export const courierRoutingRules = pgTable(
+  "courier_routing_rules",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    priority: integer("priority").notNull().default(10),
+    isActive: boolean("is_active").notNull().default(true),
+    targetCourierAccountId: uuid("target_courier_account_id")
+      .notNull()
+      .references(() => courierAccounts.id, { onDelete: "cascade" }),
+    conditions: jsonb("conditions")
+      .$type<{
+        cities?: string[];
+        paymentMethod?: "cod" | "prepaid" | "any";
+        minCodMinor?: number | null;
+        maxCodMinor?: number | null;
+        minItems?: number | null;
+        maxItems?: number | null;
+      }>()
+      .notNull()
+      .default({}),
+    matchedCount: integer("matched_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("courier_routing_rules_ws_prio_idx").on(t.workspaceId, t.isActive, t.priority)],
+);
+
+export const dispatchManifests = pgTable(
+  "dispatch_manifests",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    storeId: uuid("store_id").references(() => stores.id, { onDelete: "set null" }),
+    manifestNumber: text("manifest_number").notNull(),
+    courierAccountId: uuid("courier_account_id").references(() => courierAccounts.id, {
+      onDelete: "set null",
+    }),
+    courierName: text("courier_name").notNull().default("Courier"),
+    provider: text("provider").notNull().default("manual"),
+    orderIds: jsonb("order_ids").$type<string[]>().notNull().default([]),
+    trackingNumbers: jsonb("tracking_numbers").$type<string[]>().notNull().default([]),
+    parcelsCount: integer("parcels_count").notNull().default(0),
+    totalCodMinor: bigint("total_cod_minor", { mode: "number" }).notNull().default(0),
+    currencyCode: text("currency_code").notNull().default("USD"),
+    riderName: text("rider_name").notNull().default(""),
+    riderPhone: text("rider_phone").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    handedOverAt: timestamp("handed_over_at", { withTimezone: true }).notNull().defaultNow(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("dispatch_manifests_number_uniq").on(t.manifestNumber),
+    index("dispatch_manifests_ws_created_idx").on(t.workspaceId, t.createdAt),
+  ],
+);

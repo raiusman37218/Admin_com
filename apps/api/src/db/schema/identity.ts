@@ -208,20 +208,85 @@ export const subscriptions = pgTable(
     workspaceId: uuid("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
-    provider: text("provider").notNull().default("manual"), // manual | stripe | paddle | lemon_squeezy
+    provider: text("provider").notNull().default("manual"), // manual | stripe | card_direct | bank_transfer | paddle | lemon_squeezy
     externalCustomerId: text("external_customer_id"),
     externalSubscriptionId: text("external_subscription_id"),
     planCode: text("plan_code").notNull().default("starter"),
+    billingCycle: text("billing_cycle").notNull().default("monthly"), // monthly | yearly
+    paymentMethod: text("payment_method").notNull().default("card"), // card | bank_transfer | manual
     status: text("status").notNull().default("active"), // trialing | active | past_due | cancelled
-    maxStores: integer("max_stores").notNull().default(5),
-    maxMembers: integer("max_members").notNull().default(15),
-    maxMonthlyOrders: integer("max_monthly_orders").notNull().default(10000),
+    maxStores: integer("max_stores").notNull().default(2),
+    maxMembers: integer("max_members").notNull().default(5),
+    maxMonthlyOrders: integer("max_monthly_orders").notNull().default(1500),
+    trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
+    gracePeriodEndsAt: timestamp("grace_period_ends_at", { withTimezone: true }),
+    cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+    lastPaymentAt: timestamp("last_payment_at", { withTimezone: true }),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("subscriptions_ws_uniq").on(t.workspaceId)],
 );
+
+export const billingInvoices = pgTable(
+  "billing_invoices",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    subscriptionId: uuid("subscription_id").references(() => subscriptions.id, { onDelete: "set null" }),
+    invoiceNumber: text("invoice_number").notNull(),
+    planCode: text("plan_code").notNull(),
+    billingCycle: text("billing_cycle").notNull().default("monthly"), // monthly | yearly
+    paymentMethod: text("payment_method").notNull().default("card"), // card | bank_transfer
+    provider: text("provider").notNull().default("manual"), // stripe | card_direct | bank_transfer | manual
+    status: text("status").notNull().default("pending"), // pending | under_review | paid | failed | rejected | refunded | void
+    currencyCode: text("currency_code").notNull().default("USD"),
+    amountMinor: bigint("amount_minor", { mode: "number" }).notNull().default(0),
+    periodStart: timestamp("period_start", { withTimezone: true }),
+    periodEnd: timestamp("period_end", { withTimezone: true }),
+    externalPaymentId: text("external_payment_id"),
+    cardBrand: text("card_brand"),
+    cardLast4: text("card_last4"),
+    bankName: text("bank_name"),
+    bankReference: text("bank_reference"),
+    bankSenderName: text("bank_sender_name"),
+    receiptUrl: text("receipt_url"),
+    notes: text("notes"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    rejectionReason: text("rejection_reason"),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("billing_invoices_number_uniq").on(t.invoiceNumber),
+    index("billing_invoices_ws_created_idx").on(t.workspaceId, t.createdAt),
+    index("billing_invoices_status_idx").on(t.status, t.createdAt),
+  ],
+);
+
+export const platformBillingSettings = pgTable("platform_billing_settings", {
+  id: text("id").primaryKey().default("default"),
+  bankAccountTitle: text("bank_account_title").notNull().default("CommerceOS Technologies"),
+  bankName: text("bank_name").notNull().default("Meezan Bank / Commercial Bank"),
+  accountNumber: text("account_number").notNull().default(""),
+  iban: text("iban").notNull().default(""),
+  swiftBic: text("swift_bic").notNull().default(""),
+  instructions: text("instructions")
+    .notNull()
+    .default(
+      "Transfer the exact invoice amount, include your Workspace Name in the payment reference, and submit the transfer reference below for quick verification.",
+    ),
+  cardGatewayEnabled: boolean("card_gateway_enabled").notNull().default(true),
+  bankTransferEnabled: boolean("bank_transfer_enabled").notNull().default(true),
+  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const apiKeys = pgTable(
   "api_keys",

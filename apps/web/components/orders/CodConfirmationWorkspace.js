@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Loader2,
   MessageCircle,
   PhoneCall,
   PhoneOff,
@@ -12,6 +13,7 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Sparkles,
   Trash2,
   X,
   XCircle,
@@ -43,6 +45,8 @@ export default function CodConfirmationWorkspace() {
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [aiScanningId, setAiScanningId] = useState("");
+  const [batchScanning, setBatchScanning] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -92,6 +96,59 @@ export default function CodConfirmationWorkspace() {
   useEffect(() => {
     loadQueue();
   }, [loadQueue]);
+
+  async function handleScanSingleOrder(item) {
+    setAiScanningId(item.orderId);
+    setError("");
+    setNotice("");
+    try {
+      const res = await apiFetch(`/api/v1/cod/${item.orderId}/ai-scan`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error?.message || data?.message || "Jev AI COD scan failed.");
+      if (!data.configured) {
+        setNotice(data.message || "Add TYPESAFE_API_KEY in .env to enable Jev COD Risk Shield.");
+      } else {
+        setNotice(
+          `Jev AI scanned #${item.orderNumber}: ${data.recommendedActionLabel || data.riskLevel} (Risk ${data.riskScore}/100)`,
+        );
+      }
+      await loadQueue();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAiScanningId("");
+    }
+  }
+
+  async function handleScanBatchQueue() {
+    setBatchScanning(true);
+    setError("");
+    setNotice("");
+    try {
+      const unscannedIds = items
+        .filter((i) => i.codStatus !== "rejected" && !i.jevShield?.ok)
+        .slice(0, 8)
+        .map((i) => i.orderId);
+      const targetIds = unscannedIds.length > 0 ? unscannedIds : items.slice(0, 6).map((i) => i.orderId);
+      const res = await apiFetch("/api/v1/cod/ai-scan-batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderIds: targetIds, limit: 8 }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error?.message || data?.message || "Batch Jev AI scan failed.");
+      if (!data.configured) {
+        setNotice(data.message || "Add TYPESAFE_API_KEY in .env to enable Jev COD Risk Shield.");
+      } else {
+        setNotice(`TypeSafe Jev AI analyzed ${data.scannedCount || 0} COD order(s) for RTO & fake-address risk.`);
+      }
+      await loadQueue();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBatchScanning(false);
+    }
+  }
 
   async function handleCodAction(item, action, channel = "call") {
     let reason = "";
@@ -180,7 +237,18 @@ export default function CodConfirmationWorkspace() {
             Verify high-value or duplicate COD orders before dispatch, log call/WhatsApp attempts, and auto-release stock on rejection
           </p>
         </div>
-        <div style={{ display: "flex", gap: "8px" }}>
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="shopifyBtnPrimary"
+            onClick={handleScanBatchQueue}
+            disabled={batchScanning || loading || items.length === 0}
+            style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+            title="Analyze pending COD orders for fake buyers, vague addresses & RTO risk with TypeSafe Jev AI"
+          >
+            {batchScanning ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+            <span>{batchScanning ? "Scanning with Jev..." : "Scan Queue (Jev AI)"}</span>
+          </button>
           <button
             type="button"
             className="shopifyRowBtn"
@@ -198,25 +266,21 @@ export default function CodConfirmationWorkspace() {
       </div>
 
       {error && <div className="adminErrorBanner">{error}</div>}
-      {notice && (
-        <div style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: 600 }}>
-          {notice}
-        </div>
-      )}
+      {notice && <div className="wsNoticeBanner">{notice}</div>}
 
-      {/* KPI Strip */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "12px" }}>
+      {/* Minimalist Unified Metric Strip */}
+      <div className="wsMetricStrip wsMetricCols5">
         {[
           { label: "Pending Verification", value: summary.pending, sub: `${summary.total} total COD orders` },
-          { label: "High Risk Alerts", value: summary.highRisk, sub: "Score >= 55", danger: summary.highRisk > 0 },
-          { label: "Suspected Duplicates", value: summary.suspectedDuplicates, sub: "48h same-phone window", danger: summary.suspectedDuplicates > 0 },
-          { label: "No Answer / Callback", value: (summary.noAnswer || 0) + (summary.callbackRequested || 0), sub: "Follow-up needed" },
-          { label: "Confirmed Ready", value: summary.confirmed, sub: "Cleared for courier booking" },
+          { label: "High Risk Alerts", value: summary.highRisk, sub: "Score >= 55", alert: summary.highRisk > 0 },
+          { label: "Suspected Duplicates", value: summary.suspectedDuplicates, sub: "48h phone window", alert: summary.suspectedDuplicates > 0 },
+          { label: "Follow-Up Needed", value: (summary.noAnswer || 0) + (summary.callbackRequested || 0), sub: "No answer / callback" },
+          { label: "Confirmed Ready", value: summary.confirmed, sub: "Cleared for dispatch", accent: true },
         ].map((k) => (
-          <div key={k.label} className="adminCard" style={{ padding: "14px 16px" }}>
-            <div style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>{k.label}</div>
-            <div style={{ fontSize: "22px", fontWeight: 800, color: k.danger ? "#b91c1c" : "#0f172a", marginTop: "4px" }}>{k.value}</div>
-            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>{k.sub}</div>
+          <div key={k.label} className="wsMetricCell">
+            <span className="wsMetricLabel">{k.label}</span>
+            <strong className={`wsMetricValue ${k.alert ? "isAlert" : k.accent ? "isAccent" : ""}`}>{k.value}</strong>
+            <span className="wsMetricSub">{k.sub}</span>
           </div>
         ))}
       </div>
@@ -224,7 +288,7 @@ export default function CodConfirmationWorkspace() {
       {/* Filter Bar + Table */}
       <section className="adminCard" style={{ padding: "16px", display: "grid", gap: "14px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
-          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+          <div className="wsSubTabBar" style={{ borderBottom: "none", paddingBottom: 0 }}>
             {[
               { id: "all", label: `All (${summary.total})` },
               { id: "pending", label: `Pending (${summary.pending})` },
@@ -238,17 +302,8 @@ export default function CodConfirmationWorkspace() {
               <button
                 key={f.id}
                 type="button"
+                className={`wsSubTab ${statusFilter === f.id ? "isActive" : ""}`}
                 onClick={() => setStatusFilter(f.id)}
-                style={{
-                  padding: "5px 11px",
-                  borderRadius: "999px",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  border: statusFilter === f.id ? "1px solid #0f172a" : "1px solid #e2e8f0",
-                  background: statusFilter === f.id ? "#0f172a" : "#f8fafc",
-                  color: statusFilter === f.id ? "#fff" : "#334155",
-                  cursor: "pointer",
-                }}
               >
                 {f.label}
               </button>
@@ -309,7 +364,7 @@ export default function CodConfirmationWorkspace() {
                         <b>{formatTenantMoney(item.codDue, item.currencyCode)}</b>
                       </td>
                       <td>
-                        <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
                           <span
                             style={{
                               padding: "2px 8px",
@@ -323,6 +378,36 @@ export default function CodConfirmationWorkspace() {
                             <ShieldAlert size={11} style={{ display: "inline", marginRight: "3px" }} />
                             {item.riskLevel.toUpperCase()} ({item.riskScore})
                           </span>
+                          {item.jevShield?.ok && (
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                padding: "2px 8px",
+                                borderRadius: "999px",
+                                fontSize: "11px",
+                                fontWeight: 650,
+                                background:
+                                  item.jevShield.recommendedAction === "auto_confirm"
+                                    ? "#eef2ff"
+                                    : item.jevShield.recommendedAction === "hold_fake_order"
+                                      ? "#fef2f2"
+                                      : "#f8fafc",
+                                color:
+                                  item.jevShield.recommendedAction === "auto_confirm"
+                                    ? "#2447c5"
+                                    : item.jevShield.recommendedAction === "hold_fake_order"
+                                      ? "#b91c1c"
+                                      : "#334155",
+                                border: "1px solid #cbd5e1",
+                              }}
+                              title={`Evaluated by TypeSafe Jev (${item.jevShield.model})`}
+                            >
+                              <Sparkles size={10} />
+                              {item.jevShield.recommendedActionLabel || item.jevShield.recommendedAction}
+                            </span>
+                          )}
                           {item.isSuspectedDuplicate && (
                             <span style={{ padding: "2px 7px", borderRadius: "6px", fontSize: "11px", fontWeight: 700, background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca" }}>
                               <AlertTriangle size={10} style={{ display: "inline" }} /> DUP
@@ -345,6 +430,17 @@ export default function CodConfirmationWorkspace() {
                       </td>
                       <td>
                         <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="shopifyRowBtn"
+                            disabled={busy || aiScanningId === item.orderId}
+                            onClick={() => handleScanSingleOrder(item)}
+                            title="Evaluate address & RTO risk with TypeSafe Jev AI"
+                            style={{ color: "#2447c5", borderColor: "#c7d2fe", background: "#f8faff" }}
+                          >
+                            {aiScanningId === item.orderId ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+                            <span>{item.jevShield?.ok ? "Re-scan" : "Jev Scan"}</span>
+                          </button>
                           {item.codStatus !== "confirmed" && item.codStatus !== "rejected" && (
                             <button type="button" className="shopifyRowBtn primary" disabled={busy} onClick={() => handleCodAction(item, "confirm", "call")}>
                               <CheckCircle2 size={12} /> Confirm

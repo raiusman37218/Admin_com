@@ -1,22 +1,42 @@
-FROM node:22-alpine AS builder
+FROM node:22.14.0-alpine3.21 AS builder
 WORKDIR /app
-COPY package.json tsconfig.base.json ./
+
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
+COPY apps/api/package.json apps/api/
 COPY apps/worker/package.json apps/worker/
-RUN npm install --workspace=@commerce-os/shared --workspace=@commerce-os/worker
+COPY apps/web/package.json apps/web/
+
+RUN npm ci
+
 COPY packages/shared packages/shared
 COPY apps/worker apps/worker
-RUN npm run build --workspace=@commerce-os/shared && npm run build --workspace=@commerce-os/worker
 
-FROM node:22-alpine AS runner
+RUN npm run build --workspace=@commerce-os/shared && npm run build --workspace=@commerce-os/worker
+RUN npm prune --omit=dev && \
+    find packages/shared/dist apps/worker/dist -type f \( -name "*.test.*" -o -name "*.spec.*" -o -name "*.map" \) -delete
+
+FROM node:22.14.0-alpine3.21 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/packages/shared/package.json ./packages/shared/
-COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
-COPY --from=builder /app/apps/worker/package.json ./apps/worker/
-COPY --from=builder /app/apps/worker/dist ./apps/worker/dist
+ENV WORKER_HEALTH_PORT=4001
+
+RUN apk add --no-cache tini && \
+    addgroup -S appgroup && \
+    adduser -S appuser -G appgroup
+
+COPY --chown=appuser:appgroup --from=builder /app/package.json ./
+COPY --chown=appuser:appgroup --from=builder /app/node_modules ./node_modules
+COPY --chown=appuser:appgroup --from=builder /app/packages/shared/package.json ./packages/shared/
+COPY --chown=appuser:appgroup --from=builder /app/packages/shared/dist ./packages/shared/dist
+COPY --chown=appuser:appgroup --from=builder /app/apps/worker/package.json ./apps/worker/
+COPY --chown=appuser:appgroup --from=builder /app/apps/worker/dist ./apps/worker/dist
+
 USER appuser
+
+ENTRYPOINT ["/sbin/tini", "--"]
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.WORKER_HEALTH_PORT || 4001) + '/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
 CMD ["node", "apps/worker/dist/main.js"]

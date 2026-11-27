@@ -30,6 +30,15 @@ import { RedisService } from "../../common/redis.service";
 import { CurrentTenant, TenantContext } from "../../common/decorators/current-tenant.decorator";
 import { RequirePermissions } from "../../common/decorators/permissions.decorator";
 import { assertStoreAllowed, buildStoreScopeCondition } from "../../common/tenant-scope";
+import { ProductAiService } from "./product-ai.service";
+
+const DetectProductAiBodySchema = z.object({
+  imageBase64: z.string().max(22_000_000).optional(),
+  imageUrl: z.string().max(2048).optional(),
+  title: z.string().max(500).optional(),
+  description: z.string().max(4000).optional(),
+  candidateCategories: z.array(z.string().max(120)).max(80).optional(),
+});
 
 const CategorySchema = z.object({
   id: z.string().uuid().optional(),
@@ -58,7 +67,47 @@ export class CatalogController {
     private readonly dbService: DatabaseService,
     private readonly audit: AuditService,
     private readonly redis: RedisService,
+    private readonly productAi: ProductAiService,
   ) {}
+
+  @Get("catalog/ai-status")
+  @RequirePermissions("products:read")
+  getProductAiStatus() {
+    return this.productAi.getStatus();
+  }
+
+  @Post("catalog/ai-detect")
+  @RequirePermissions("products:write")
+  async detectProductAiAttributes(
+    @CurrentTenant() tenant: TenantContext,
+    @Body() body: unknown,
+  ) {
+    const parsed = DetectProductAiBodySchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      const msg = parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ");
+      throw new BadRequestException(`Invalid AI detection payload: ${msg}`);
+    }
+    const result = await this.productAi.detectProductAttributes(parsed.data);
+    if (result.ok) {
+      await this.audit.log({
+        workspaceId: tenant.workspaceId,
+        storeId: tenant.storeId ?? null,
+        actorId: tenant.userId,
+        actorRole: tenant.roleSlug,
+        action: "catalog.product_ai_detected",
+        entityType: "product_ai",
+        entityId: tenant.storeId || tenant.workspaceId,
+        newValue: {
+          provider: result.provider,
+          model: result.model,
+          primaryColor: result.primaryColor,
+          confidence: result.confidence,
+          suggestedCategory: result.suggestedCategory,
+        },
+      });
+    }
+    return result;
+  }
 
   private async resolveStore(
     tx: Parameters<Parameters<DatabaseService["withTenant"]>[1]>[0],

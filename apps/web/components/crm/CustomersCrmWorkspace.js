@@ -20,10 +20,13 @@ import {
   Trash2,
   UserPlus,
   Users,
+  Wallet,
   X,
 } from "lucide-react";
 import { apiFetch } from "../../lib/apiClient";
 import { formatTenantMoney } from "../../lib/formatCurrency";
+import MessagingAutomationsPanel from "./MessagingAutomationsPanel";
+import LoyaltyWalletPanel from "./LoyaltyWalletPanel";
 
 const SEGMENT_BADGE_STYLES = {
   VIP: { bg: "#fef3c7", color: "#92400e", border: "#fde68a" },
@@ -569,18 +572,20 @@ export default function CustomersCrmWorkspace() {
 
       {error && <div className="adminErrorBanner">{error}</div>}
       {notice && (
-        <div style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: 600 }}>
+        <div style={{ background: "#eef2ff", border: "1px solid #ccd7ff", color: "#1c39a3", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: 600 }}>
           {notice}
         </div>
       )}
 
-      {/* Sub-navigation tabs */}
-      <div style={{ display: "flex", gap: "8px", borderBottom: "1px solid #e2e8f0", paddingBottom: "10px", flexWrap: "wrap" }}>
+      {/* Unified Minimalist Sub-Navigation */}
+      <div className="wsSubTabBar">
         {[
           { id: "directory", label: `Directory (${summary.totalCustomers})`, icon: Users },
           { id: "segments", label: `Segments (${segments.length})`, icon: Tag },
-          { id: "duplicates", label: `Duplicates & Merge (${summary.duplicateClusters || 0})`, icon: GitMerge },
-          { id: "subscribers", label: "Newsletter Subscribers", icon: Mail },
+          { id: "loyalty", label: "Loyalty & Store Credit", icon: Wallet },
+          { id: "automations", label: "WhatsApp, SMS & Campaigns", icon: MessageSquare },
+          { id: "duplicates", label: `Duplicates (${summary.duplicateClusters || 0})`, icon: GitMerge },
+          { id: "subscribers", label: "Subscribers", icon: Mail },
         ].map((t) => {
           const Icon = t.icon;
           const active = subTab === t.id;
@@ -588,20 +593,8 @@ export default function CustomersCrmWorkspace() {
             <button
               key={t.id}
               type="button"
+              className={`wsSubTab ${active ? "isActive" : ""}`}
               onClick={() => setSubTab(t.id)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "7px 14px",
-                borderRadius: "8px",
-                border: active ? "1px solid #4f46e5" : "1px solid #e2e8f0",
-                background: active ? "#eef2ff" : "#fff",
-                color: active ? "#3730a3" : "#475569",
-                fontWeight: active ? 700 : 600,
-                fontSize: "13px",
-                cursor: "pointer",
-              }}
             >
               <Icon size={14} /> {t.label}
             </button>
@@ -609,19 +602,19 @@ export default function CustomersCrmWorkspace() {
         })}
       </div>
 
-      {/* KPI Strip */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: "12px" }}>
+      {/* Minimalist Unified Metric Strip */}
+      <div className="wsMetricStrip wsMetricCols5">
         {[
           { label: "Total Customers", value: summary.totalCustomers, sub: `${summary.repeatBuyers} repeat buyers` },
           { label: "VIP Segment", value: summary.vipCount, sub: "High orders or LTV" },
-          { label: "Average LTV", value: formatTenantMoney(summary.avgLtv, cur), sub: "Across CRM directory" },
-          { label: "At-Risk COD", value: summary.atRiskCount, sub: `${summary.blockedCount} blocked buyers`, danger: summary.atRiskCount > 0 },
-          { label: "Duplicate Alerts", value: summary.duplicateClusters || 0, sub: "Phone/email matches" },
+          { label: "Average LTV", value: formatTenantMoney(summary.avgLtv, cur), sub: "Across CRM directory", accent: true },
+          { label: "At-Risk COD", value: summary.atRiskCount, sub: `${summary.blockedCount} blocked buyers`, alert: summary.atRiskCount > 0 },
+          { label: "Duplicate Alerts", value: summary.duplicateClusters || 0, sub: "Phone / email matches" },
         ].map((k) => (
-          <div key={k.label} className="adminCard" style={{ padding: "14px 16px" }}>
-            <div style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>{k.label}</div>
-            <div style={{ fontSize: "22px", fontWeight: 800, color: k.danger ? "#b91c1c" : "#0f172a", marginTop: "4px" }}>{k.value}</div>
-            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>{k.sub}</div>
+          <div key={k.label} className="wsMetricCell">
+            <span className="wsMetricLabel">{k.label}</span>
+            <strong className={`wsMetricValue ${k.alert ? "isAlert" : k.accent ? "isAccent" : ""}`}>{k.value}</strong>
+            <span className="wsMetricSub">{k.sub}</span>
           </div>
         ))}
       </div>
@@ -902,6 +895,12 @@ export default function CustomersCrmWorkspace() {
           </div>
         </section>
       )}
+
+      {/* SUB-TAB 5: WHATSAPP, SMS & AUTOMATED CRM CAMPAIGNS */}
+      {subTab === "automations" && <MessagingAutomationsPanel />}
+
+      {/* SUB-TAB 6: STORE CREDIT WALLET & LOYALTY POINTS */}
+      {subTab === "loyalty" && <LoyaltyWalletPanel />}
 
       {/* ADD CUSTOMER MODAL */}
       {showAddModal && (

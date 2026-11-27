@@ -1,5 +1,6 @@
 import "./admin.css";
 import "./finance-overview.css";
+import "./workspace-theme.css";
 import StylesheetGuard from "../components/StylesheetGuard";
 import { TenantProvider } from "../lib/tenantContext";
 
@@ -21,7 +22,7 @@ export const viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#173d29",
+  themeColor: "#2447C5",
 };
 
 export default function RootLayout({ children }) {

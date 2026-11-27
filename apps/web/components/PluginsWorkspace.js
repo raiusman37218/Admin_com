@@ -380,7 +380,7 @@ export default function PluginsWorkspace({ currentAdminUser }) {
         </div>
 
         <div className="pluginsWorkspaceSearchWrap">
-          <Search size={14} color="#8a9c90" />
+          <Search size={14} color="#8a93a6" />
           <input
             type="text"
             placeholder="Search installed apps or webhooks..."
@@ -747,7 +747,7 @@ export default function PluginsWorkspace({ currentAdminUser }) {
                         <div className="pluginColorPickerRow">
                           <input
                             type="color"
-                            value={currentValue || "#173d29"}
+                            value={currentValue || "#2447c5"}
                             onChange={(e) =>
                               setDrawerSettings((prev) => ({
                                 ...prev,

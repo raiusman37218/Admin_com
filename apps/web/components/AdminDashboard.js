@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity, BarChart3, Boxes, Calculator, ChevronDown, Landmark, LayoutDashboard, LogOut, Menu,
-  Package, Phone, Plug, Plus, Radio, RotateCcw, Search, Settings, ShoppingBag, Sparkles, Tags, Truck, Users, X
+  Activity, BarChart3, Boxes, Calculator, Check, ChevronDown, ChevronRight, ExternalLink, Globe, Landmark, LayoutDashboard, LogOut, Menu,
+  Package, Phone, Plug, Plus, RotateCcw, Search, Settings, ShoppingBag, Sparkles, Store, Tags, Truck, Users, X
 } from "lucide-react";
 import { hasPermission } from "@commerce-os/shared";
 import {
@@ -33,7 +33,7 @@ import AnalyticsSuiteWorkspace from "./analytics/AnalyticsSuiteWorkspace";
 import AdminLoadingShell from "./AdminLoadingShell";
 import AdminLogin from "./AdminLogin";
 import { ConfirmModal } from "./shared/AdminSharedUi";
-import { apiFetch, extractApiError } from "../lib/apiClient";
+import { apiFetch, extractApiError, setActiveTenantHeaders } from "../lib/apiClient";
 import { getCurrencySymbol } from "../lib/formatCurrency";
 import { useTenant } from "../lib/tenantContext";
 
@@ -125,7 +125,7 @@ const navPermissionMap = {
 };
 
 const SECTION_ROUTES = {
-  Dashboard: "/",
+  Dashboard: "/workspace",
   Analytics: "/analytics",
   Events: "/events",
   Orders: "/orders",
@@ -176,11 +176,30 @@ export default function AdminDashboard({ initialSection = "" }) {
   const [showIntegrationsDrawer, setShowIntegrationsDrawer] = useState(false);
   const [showTenantCreateModal, setShowTenantCreateModal] = useState(null); // "workspace" | "store" | null
   const [tenantCreateName, setTenantCreateName] = useState("");
+  const [tenantCreateStoreName, setTenantCreateStoreName] = useState("");
   const [tenantCreateCurrency, setTenantCreateCurrency] = useState("USD");
   const [tenantCreatePlatform, setTenantCreatePlatform] = useState("native");
   const [tenantCreating, setTenantCreating] = useState(false);
   const [tenantCreateError, setTenantCreateError] = useState("");
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const switcherRef = useRef(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef(null);
   const [activeSectionReady, setActiveSectionReady] = useState(false);
+
+  useEffect(() => {
+    if (!switcherOpen && !accountMenuOpen) return undefined;
+    function handleOutsideClick(e) {
+      if (switcherOpen && switcherRef.current && !switcherRef.current.contains(e.target)) {
+        setSwitcherOpen(false);
+      }
+      if (accountMenuOpen && accountMenuRef.current && !accountMenuRef.current.contains(e.target)) {
+        setAccountMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => document.removeEventListener("mousedown", handleOutsideClick);
+  }, [switcherOpen, accountMenuOpen]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [showProductForm, setShowProductForm] = useState(false);
@@ -189,6 +208,8 @@ export default function AdminDashboard({ initialSection = "" }) {
   const [selectedColors, setSelectedColors] = useState([]);
   const [detectedColorsHint, setDetectedColorsHint] = useState([]);
   const [colorHexMap, setColorHexMap] = useState({});
+  const [productAiDetecting, setProductAiDetecting] = useState(false);
+  const [productAiResult, setProductAiResult] = useState(null);
   const [bottomOptions, setBottomOptions] = useState([]);
   const [enableBottomOptions, setEnableBottomOptions] = useState(false);
   const [newBottomName, setNewBottomName] = useState("");
@@ -268,6 +289,12 @@ export default function AdminDashboard({ initialSection = "" }) {
       if (event.key === "Escape") {
         if (cmdOpen) {
           setCmdOpen(false);
+        } else if (switcherOpen) {
+          setSwitcherOpen(false);
+        } else if (accountMenuOpen) {
+          setAccountMenuOpen(false);
+        } else if (showProductForm) {
+          setShowProductForm(false);
         } else if (confirmModalState.isOpen) {
           setConfirmModalState((prev) => ({ ...prev, isOpen: false }));
         }
@@ -275,7 +302,7 @@ export default function AdminDashboard({ initialSection = "" }) {
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [confirmModalState.isOpen, cmdOpen]);
+  }, [confirmModalState.isOpen, cmdOpen, switcherOpen, accountMenuOpen, showProductForm]);
 
   const tenant = useTenant();
   const { activeWorkspace, activeStore, lastRealtimeEvent } = tenant;
@@ -482,7 +509,7 @@ export default function AdminDashboard({ initialSection = "" }) {
     setActive(section);
     setSidebarOpen(false);
     localStorage.setItem("commerceos-admin-active-section", section);
-    const baseRoute = SECTION_ROUTES[section] || "/";
+    const baseRoute = SECTION_ROUTES[section] || "/workspace";
     const url = options.focus ? `${baseRoute}?focus=${encodeURIComponent(options.focus)}` : baseRoute;
     window.history[options.replace ? "replaceState" : "pushState"]({}, "", url);
   }
@@ -529,6 +556,8 @@ export default function AdminDashboard({ initialSection = "" }) {
     setSelectedColors([]);
     setDetectedColorsHint([]);
     setColorHexMap({});
+    setProductAiDetecting(false);
+    setProductAiResult(null);
     setEnableBottomOptions(true);
     setBottomOptions(DEFAULT_KURTI_BOTTOM_OPTIONS);
     setNewBottomName("");
@@ -574,6 +603,8 @@ export default function AdminDashboard({ initialSection = "" }) {
 
       setDetectedColorsHint(detectColorsFromText(product.name || ""));
       setColorHexMap(product.colorHexMap || {});
+      setProductAiDetecting(false);
+      setProductAiResult(null);
       const explicitEnable = product.enableBottomOptions !== undefined ? product.enableBottomOptions : null;
       const hasExplicitBottoms = Array.isArray(product.bottomOptions);
       const hasBottoms = hasExplicitBottoms && product.bottomOptions.length > 0 && explicitEnable !== false;
@@ -674,6 +705,7 @@ export default function AdminDashboard({ initialSection = "" }) {
         return {
           rawId: order.id,
           raw: order,
+          jevCodShield: order.jevCodShield || null,
           id: `#${order.order_number}`,
           customer: order.shipping_full_name || order.guest_name || "Guest",
           city: order.shipping_city || "—",
@@ -1005,6 +1037,7 @@ export default function AdminDashboard({ initialSection = "" }) {
         localStorage.removeItem("commerceos-admin-orders");
         localStorage.removeItem("commerceos-admin-metrics");
       } catch { }
+      setActiveTenantHeaders({ workspaceId: "", storeId: "" });
       await apiFetch("/api/v1/auth/logout", { method: "POST" });
     } finally {
       window.location.href = "/";
@@ -1020,6 +1053,154 @@ export default function AdminDashboard({ initialSection = "" }) {
     });
   }
 
+  /**
+   * Normalizes any browser-decodable image (PNG, JPG, WEBP, AVIF) onto a studio-white
+   * HTML5 canvas and exports compact JPEG base64 bytes required by TypeSafe Jev.
+   */
+  function convertSourceToJpegBase64(src, maxSide = 1024) {
+    return new Promise((resolve, reject) => {
+      const img = new window.Image();
+      if (/^https?:\/\//i.test(src)) {
+        img.crossOrigin = "anonymous";
+      }
+      img.onload = () => {
+        try {
+          const naturalW = img.naturalWidth || img.width || 512;
+          const naturalH = img.naturalHeight || img.height || 512;
+          const scale = Math.min(1, maxSide / Math.max(naturalW, naturalH));
+          const w = Math.max(1, Math.round(naturalW * scale));
+          const h = Math.max(1, Math.round(naturalH * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            reject(new Error("Canvas 2D context unavailable."));
+            return;
+          }
+          // Fill studio white so transparent PNG backgrounds don't render black in JPEG
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+          const commaIdx = dataUrl.indexOf(",");
+          resolve(commaIdx > 0 ? dataUrl.slice(commaIdx + 1) : dataUrl);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      img.onerror = () => reject(new Error("Unable to decode image in browser."));
+      img.src = src;
+    });
+  }
+
+  async function runJevProductDetection(itemsToScan = []) {
+    const targets = Array.isArray(itemsToScan) && itemsToScan.length > 0
+      ? itemsToScan
+      : productMedia.length > 0
+        ? [productMedia[0]]
+        : [null];
+
+    const titleInput = typeof document !== "undefined"
+      ? document.querySelector('#shopify-product-form input[name="name"]')
+      : null;
+    const descInput = typeof document !== "undefined"
+      ? document.querySelector("#product-details-editor")
+      : null;
+    const currentTitle = titleInput?.value?.trim() || editingProduct?.name || "";
+    const currentDesc = descInput?.value?.trim() || "";
+    const candidateCategories = (mainCategoryOptions || []).map((c) => c.name).filter(Boolean);
+
+    if (!targets[0] && !currentTitle && !currentDesc) {
+      setProductAiResult({
+        ok: false,
+        configured: true,
+        error: "Upload a product photo or enter a title first so Jev AI can detect colors.",
+      });
+      return;
+    }
+
+    setProductAiDetecting(true);
+    try {
+      let latestResult = null;
+      const aggregatedAutoColors = [];
+      const aggregatedHexMap = {};
+
+      for (const mediaItem of targets.slice(0, 4)) {
+        const payload = {
+          title: currentTitle,
+          description: currentDesc,
+          candidateCategories,
+        };
+
+        if (mediaItem?.src) {
+          try {
+            payload.imageBase64 = await convertSourceToJpegBase64(mediaItem.src, 1024);
+          } catch {
+            if (/^https?:\/\//i.test(mediaItem.src)) {
+              payload.imageUrl = mediaItem.src;
+            }
+          }
+        }
+
+        const res = await apiFetch("/api/v1/catalog/ai-detect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error?.message || data?.message || "Jev AI color detection failed.");
+        }
+        latestResult = data;
+        if (!data.configured || !data.ok) break;
+
+        if (Array.isArray(data.autoSelectedColors)) {
+          for (const c of data.autoSelectedColors) {
+            if (c && !aggregatedAutoColors.includes(c)) aggregatedAutoColors.push(c);
+          }
+        } else if (data.primaryColor && !aggregatedAutoColors.includes(data.primaryColor)) {
+          aggregatedAutoColors.push(data.primaryColor);
+        }
+        if (data.colorHexMap && typeof data.colorHexMap === "object") {
+          Object.assign(aggregatedHexMap, data.colorHexMap);
+        }
+        if (mediaItem?.id && data.primaryColor) {
+          setProductMedia((prev) =>
+            prev.map((m) => (m.id === mediaItem.id && !m.colorTag ? { ...m, colorTag: data.primaryColor } : m)),
+          );
+        }
+      }
+
+      if (latestResult?.ok && aggregatedAutoColors.length > 0) {
+        setColorHexMap((prev) => {
+          const next = { ...prev, ...aggregatedHexMap };
+          for (const c of aggregatedAutoColors) {
+            if (!next[c]) next[c] = getColorHex(c);
+          }
+          return next;
+        });
+        setSelectedColors((prev) => Array.from(new Set([...prev, ...aggregatedAutoColors])));
+        setDetectedColorsHint((prev) => Array.from(new Set([...prev, ...aggregatedAutoColors])));
+      }
+
+      if (latestResult) {
+        setProductAiResult({
+          ...latestResult,
+          autoSelectedColors: aggregatedAutoColors.length ? aggregatedAutoColors : latestResult.autoSelectedColors,
+        });
+      }
+    } catch (err) {
+      setProductAiResult({
+        ok: false,
+        configured: true,
+        error: err.message || "Unable to analyze product colors with Jev AI.",
+      });
+    } finally {
+      setProductAiDetecting(false);
+    }
+  }
+
   async function addProductFiles(event) {
     const files = Array.from(event.target.files || []);
     event.target.value = "";
@@ -1029,7 +1210,7 @@ export default function AdminDashboard({ initialSection = "" }) {
     const imageFiles = files.filter((file) => file.type.startsWith("image/"));
     const oversized = imageFiles.find((file) => file.size > 10 * 1024 * 1024);
     if (imageFiles.length !== files.length) {
-      setMediaError("Please upload image files only: PNG, JPG or WEBP.");
+      setMediaError("Please upload image files only: PNG, JPG, WEBP or AVIF.");
       return;
     }
     if (oversized) {
@@ -1054,6 +1235,9 @@ export default function AdminDashboard({ initialSection = "" }) {
         };
       }));
       setProductMedia((current) => [...current, ...items]);
+      if (items.length > 0) {
+        void runJevProductDetection(items);
+      }
     } catch (error) {
       setMediaError(error.message || "Unable to load these photos.");
     }
@@ -1075,10 +1259,9 @@ export default function AdminDashboard({ initialSection = "" }) {
     }
     setMediaError("");
     setProductImageUrl("");
-    setProductMedia((current) => [
-      ...current,
-      { id: `url-${Date.now()}`, name: "External image", src: trimmedUrl },
-    ]);
+    const newItem = { id: `url-${Date.now()}`, name: "External image", src: trimmedUrl };
+    setProductMedia((current) => [...current, newItem]);
+    void runJevProductDetection([newItem]);
   }
 
   function removeProductMedia(id) {
@@ -1405,6 +1588,58 @@ export default function AdminDashboard({ initialSection = "" }) {
 
   if (!currentAdminUser) return <AdminLogin />;
 
+  const primaryStoreSlug = activeStore?.slug || tenant.stores?.[0]?.slug || "";
+  const NAV_TREE = [
+    { name: "Dashboard", label: "Home", icon: LayoutDashboard },
+    {
+      name: "Orders",
+      label: "Orders",
+      icon: ShoppingBag,
+      children: [
+        { name: "COD Queue", label: "COD Verification" },
+        { name: "Returns & RMA", label: "Returns & RMA" },
+      ],
+    },
+    {
+      name: "Products",
+      label: "Products",
+      icon: Package,
+      children: [
+        { name: "Inventory", label: "Inventory" },
+        { name: "Categories", label: "Collections" },
+        ...(manufacturingEnabled ? [{ name: "Price Calculator", label: "Margin Calculator" }] : []),
+      ],
+    },
+    { name: "Customers", label: "Customers", icon: Users },
+    {
+      name: "Shipping Hub",
+      label: "Shipping",
+      icon: Truck,
+      children: [
+        { name: "Courier Ops", label: "Dispatch Ops" },
+        { name: "Couriers", label: "Carriers" },
+      ],
+    },
+    { name: "Finances", label: "Finances", icon: Landmark },
+    {
+      name: "Analytics",
+      label: "Analytics",
+      icon: BarChart3,
+      children: [{ name: "Events", label: "Tracking Events" }],
+    },
+    { name: "Apps & Plugins", label: "Apps", icon: Sparkles },
+  ];
+
+  const visibleTree = NAV_TREE.filter((item) => canUseAdminArea(currentAdminUser, navPermissionMap[item.name])).map(
+    (item) => ({
+      ...item,
+      children: (item.children || []).filter((c) => canUseAdminArea(currentAdminUser, navPermissionMap[c.name])),
+    }),
+  );
+  const canViewSettings = canUseAdminArea(currentAdminUser, navPermissionMap.Settings);
+  const displayActiveLabel =
+    active === "Dashboard" ? "Home" : active === "Shipping Hub" ? "Shipping" : active === "Apps & Plugins" ? "Apps" : active;
+
   async function handleCreateTenantEntity(e) {
     e.preventDefault();
     if (!tenantCreateName.trim() || tenantCreating) return;
@@ -1414,20 +1649,28 @@ export default function AdminDashboard({ initialSection = "" }) {
       const endpoint = showTenantCreateModal === "workspace" ? "/api/v1/workspaces" : "/api/v1/stores";
       const payload =
         showTenantCreateModal === "workspace"
-          ? { name: tenantCreateName.trim(), defaultCurrency: tenantCreateCurrency }
+          ? {
+              name: tenantCreateName.trim(),
+              defaultCurrency: tenantCreateCurrency,
+              storeName: tenantCreateStoreName.trim() || undefined,
+              activate: true,
+            }
           : { name: tenantCreateName.trim(), platformType: tenantCreatePlatform, currencyCode: tenantCreateCurrency };
       const res = await apiFetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(extractApiError(data, "Unable to create."));
+      const createdType = showTenantCreateModal;
       setShowTenantCreateModal(null);
       setTenantCreateName("");
-      if (showTenantCreateModal === "workspace" && data.workspace?.id) {
+      setTenantCreateStoreName("");
+      setSwitcherOpen(false);
+      if (createdType === "workspace" && data.workspace?.id) {
         await tenant.switchWorkspace(data.workspace.id);
-      } else if (showTenantCreateModal === "store" && data.store?.id) {
+      } else if (createdType === "store" && data.store?.id) {
         await tenant.switchStore(data.store.id);
       } else {
         await tenant.refreshContext();
@@ -1442,156 +1685,301 @@ export default function AdminDashboard({ initialSection = "" }) {
   return (
     <main className="adminShell">
       <aside className={sidebarOpen ? "adminSidebar sidebarVisible" : "adminSidebar"}>
-        <div className="adminLogo"><img src="/brand-mark.svg" alt="CommerceOS" /><span>CommerceOS</span></div>
-        <button className="closeSidebar" onClick={() => setSidebarOpen(false)} aria-label="Close admin navigation"><X /></button>
-        <nav>
-          {visibleNavItems.map(({ name, icon: Icon, count, section }, index) => (
-            <div className="adminNavItem" key={name}>
-              {(index === 0 || visibleNavItems[index - 1].section !== section) && <p>{section}</p>}
-              <a href={SECTION_ROUTES[name] || "/"} className={active === name ? "active" : ""} onClick={(event) => { event.preventDefault(); navigateAdminSection(name); }}>
-                <Icon /> <span>{name}</span>{count && <b>{count}</b>}
-              </a>
-            </div>
-          ))}
-        </nav>
-        <div className="adminStoreCard">
-          <div>{(activeWorkspace?.name || "C").slice(0, 1).toUpperCase()}</div>
-          <span><b>{activeWorkspace?.name || "CommerceOS"}</b><small>{activeStore?.name || "All Stores"}</small></span>
-          <ChevronDown />
+        <div className="adminLogo">
+          <img src="/brand-mark.svg" alt="CommerceOS" />
+          <span>CommerceOS</span>
         </div>
-        <button className="adminSidebarLogout" onClick={handleLogout} disabled={loggingOut}>
-          <LogOut />
-          <span>{loggingOut ? "Logging out" : "Logout"}</span>
-        </button>
+        <button className="closeSidebar" onClick={() => setSidebarOpen(false)} aria-label="Close admin navigation"><X /></button>
+        <nav aria-label="Workspace navigation">
+          <div className="wsNavGroup">
+            {visibleTree.map((item) => {
+              const Icon = item.icon;
+              const isParentActive = active === item.name;
+              const hasActiveChild = item.children.some((c) => c.name === active);
+              const isExpanded = isParentActive || hasActiveChild;
+              return (
+                <div className="wsNavBranch" key={item.name}>
+                  <a
+                    href={SECTION_ROUTES[item.name] || "/workspace"}
+                    className={isParentActive ? "active" : hasActiveChild ? "hasActiveChild" : ""}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      navigateAdminSection(item.name);
+                    }}
+                  >
+                    <Icon />
+                    <span>{item.label}</span>
+                  </a>
+                  {item.children.length > 0 && isExpanded && (
+                    <div className="wsNavChildren">
+                      {item.children.map((child) => (
+                        <a
+                          key={child.name}
+                          href={SECTION_ROUTES[child.name] || "/workspace"}
+                          className={`wsNavSubLink ${active === child.name ? "active" : ""}`}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            navigateAdminSection(child.name);
+                          }}
+                        >
+                          <span>{child.label}</span>
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="wsNavSectionLabel">Sales Channels</div>
+          <div className="wsNavGroup">
+            {primaryStoreSlug && (
+              <a
+                href={`/store/${primaryStoreSlug}`}
+                target="_blank"
+                rel="noreferrer"
+                className="wsNavExternalLink"
+              >
+                <Store />
+                <span>Online Store</span>
+                <ExternalLink className="wsNavExtIcon" />
+              </a>
+            )}
+            <a href="/returns" target="_blank" rel="noreferrer" className="wsNavExternalLink">
+              <RotateCcw />
+              <span>Returns Portal</span>
+              <ExternalLink className="wsNavExtIcon" />
+            </a>
+            <a href="/track" target="_blank" rel="noreferrer" className="wsNavExternalLink">
+              <Globe />
+              <span>Order Tracking</span>
+              <ExternalLink className="wsNavExtIcon" />
+            </a>
+          </div>
+        </nav>
+
+        <div className="wsSidebarFooter" ref={switcherRef}>
+          {canViewSettings && (
+            <a
+              href={SECTION_ROUTES.Settings}
+              className={`wsSidebarSettingsLink ${active === "Settings" ? "active" : ""}`}
+              onClick={(event) => {
+                event.preventDefault();
+                navigateAdminSection("Settings");
+              }}
+            >
+              <Settings size={15} />
+              <span>Settings</span>
+            </a>
+          )}
+          {switcherOpen && (
+            <div className="wsSwitcherPopover" role="menu" aria-label="Workspace and Store Switcher">
+              <div className="wsSwitcherLabel">Workspaces</div>
+              <div className="wsSwitcherList">
+                {(tenant.workspaces || []).map((ws) => {
+                  const isCurrent = ws.id === activeWorkspace?.id;
+                  return (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      className={`wsSwitcherItem ${isCurrent ? "isActive" : ""}`}
+                      onClick={() => {
+                        setSwitcherOpen(false);
+                        if (!isCurrent) tenant.switchWorkspace(ws.id);
+                      }}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {ws.name} ({ws.defaultCurrency})
+                      </span>
+                      {isCurrent && <Check size={13} />}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="wsSwitcherDivider" />
+              <div className="wsSwitcherLabel">Stores</div>
+              <div className="wsSwitcherList">
+                <button
+                  type="button"
+                  className={`wsSwitcherItem ${!activeStore ? "isActive" : ""}`}
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    tenant.switchStore("all");
+                  }}
+                >
+                  <span>All Stores</span>
+                  {!activeStore && <Check size={13} />}
+                </button>
+                {(tenant.stores || []).map((st) => {
+                  const isCurrent = st.id === activeStore?.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      className={`wsSwitcherItem ${isCurrent ? "isActive" : ""}`}
+                      onClick={() => {
+                        setSwitcherOpen(false);
+                        if (!isCurrent) tenant.switchStore(st.id);
+                      }}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {st.name} ({st.currencyCode})
+                      </span>
+                      {isCurrent && <Check size={13} />}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="wsSwitcherDivider" />
+              <div className="wsSwitcherActions">
+                <button
+                  type="button"
+                  className="wsSwitcherActionBtn"
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    setTenantCreateError("");
+                    setShowTenantCreateModal("store");
+                  }}
+                >
+                  <Plus size={12} /> New Store
+                </button>
+                <button
+                  type="button"
+                  className="wsSwitcherActionBtn"
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    setTenantCreateError("");
+                    setShowTenantCreateModal("workspace");
+                  }}
+                >
+                  <Plus size={12} /> Workspace
+                </button>
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            className="adminStoreCard"
+            onClick={() => setSwitcherOpen((prev) => !prev)}
+            aria-expanded={switcherOpen}
+            aria-haspopup="menu"
+            title="Switch workspace or store"
+          >
+            <div>{(activeWorkspace?.name || "C").slice(0, 1).toUpperCase()}</div>
+            <span><b>{activeWorkspace?.name || "CommerceOS"}</b><small>{activeStore?.name || "All Stores"}</small></span>
+            <ChevronDown style={{ transform: switcherOpen ? "rotate(180deg)" : "none", transition: "transform 0.15s ease" }} />
+          </button>
+        </div>
       </aside>
 
       <section className="adminMain">
-        {/* Single Unified SaaS Topbar */}
-        <header className="adminTopbar" style={{ gap: "8px", padding: "0 18px", height: "62px", minHeight: "62px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexShrink: 1 }}>
-            <button className="adminMenu" onClick={() => setSidebarOpen(true)} aria-label="Open admin navigation"><Menu /></button>
-            <div className="adminTopbarContext" style={{ minWidth: "90px", maxWidth: "150px", overflow: "hidden" }}>
-              <b style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{active}</b>
-              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{activeWorkspace?.name || "CommerceOS"} / {activeStore?.name || "All Stores"}</span>
+        {/* Ultra-Clean Centered-Search Executive Command Bar */}
+        <header className="adminTopbar">
+          <div className="wsTopbarLeft">
+            <button className="adminMenu" onClick={() => setSidebarOpen(true)} aria-label="Open admin navigation"><Menu size={18} /></button>
+            <div className="wsTopbarBreadcrumb">
+              <span className="wsBreadcrumbRoot">{activeWorkspace?.name || "CommerceOS"}</span>
+              <ChevronRight size={13} className="wsBreadcrumbSep" />
+              <strong className="wsBreadcrumbCurrent">{displayActiveLabel}</strong>
             </div>
-
             {activeWorkspace && (
-              <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "nowrap" }}>
-                <select
-                  aria-label="Switch Workspace"
-                  value={activeWorkspace.id}
-                  onChange={(e) => tenant.switchWorkspace(e.target.value)}
-                  style={{ fontSize: "11.5px", padding: "4px 6px", borderRadius: "6px", border: "1px solid #d4e0d6", background: "#f8faf8", fontWeight: 600, maxWidth: "145px" }}
-                >
-                  {(tenant.workspaces || []).map((ws) => (
-                    <option key={ws.id} value={ws.id}>{ws.name} ({ws.defaultCurrency})</option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Switch Store"
-                  value={activeStore?.id || "all"}
-                  onChange={(e) => tenant.switchStore(e.target.value)}
-                  style={{ fontSize: "11.5px", padding: "4px 6px", borderRadius: "6px", border: "1px solid #d4e0d6", background: "#f8faf8", maxWidth: "165px" }}
-                >
-                  <option value="all">All Stores</option>
-                  {(tenant.stores || []).map((s) => (
-                    <option key={s.id} value={s.id}>{s.name} ({s.currencyCode})</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => { setTenantCreateError(""); setShowTenantCreateModal("store"); }}
-                  style={{ display: "inline-flex", alignItems: "center", gap: "2px", fontSize: "11px", padding: "4px 7px", borderRadius: "6px", border: "1px solid #bbf7d0", background: "#f0fdf4", color: "#166534", fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap" }}
-                  title="Add a store to this workspace"
-                >
-                  <Plus size={11} /> Store
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setTenantCreateError(""); setShowTenantCreateModal("workspace"); }}
-                  style={{ display: "inline-flex", alignItems: "center", gap: "2px", fontSize: "11px", padding: "4px 7px", borderRadius: "6px", border: "1px solid #d4e0d6", background: "#ffffff", color: "#334155", cursor: "pointer", whiteSpace: "nowrap" }}
-                  title="Create another workspace"
-                >
-                  <Plus size={11} /> WS
-                </button>
-              </div>
+              <button
+                type="button"
+                className="wsStoreContextChip wsHideBelow1220"
+                onClick={() => setSwitcherOpen((prev) => !prev)}
+                title="Switch active store or workspace"
+              >
+                <span className={`wsLiveMiniDot ${tenant.sseConnected ? "isLive" : "isSyncing"}`} />
+                <span>{activeStore?.name || "All Stores"}</span>
+              </button>
             )}
           </div>
 
-          <div className="adminTopActions" style={{ gap: "6px", flexShrink: 0, whiteSpace: "nowrap" }}>
-            <button
-              type="button"
-              onClick={() => setCmdOpen(true)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "5px 10px",
-                borderRadius: "7px",
-                border: "1px solid #d4e0d6",
-                background: "#f8faf8",
-                color: "#475569",
-                fontSize: "12px",
-                cursor: "pointer",
-              }}
-              title="Open Global Search (Ctrl+K / Cmd+K)"
-            >
-              <Search size={13} />
-              <span>Search</span>
-              <kbd style={{ fontSize: "10px", padding: "1px 4px", borderRadius: "4px", background: "#fff", border: "1px solid #cbd5e1" }}>⌘K</kbd>
-            </button>
+          <button
+            type="button"
+            className="wsTopbarCommandSearch"
+            onClick={() => setCmdOpen(true)}
+            title="Search orders, products, customers (Ctrl+K / Cmd+K)"
+          >
+            <Search size={14} />
+            <span>Search orders, products, customers...</span>
+            <kbd>⌘K</kbd>
+          </button>
 
+          <div className="adminTopActions">
             <button
               type="button"
+              className="wsTopbarIconAction wsHideBelow1220"
               onClick={() => setShowIntegrationsDrawer(true)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-                padding: "5px 9px",
-                borderRadius: "7px",
-                border: "1px solid #bbf7d0",
-                background: "#132f22",
-                color: "#dcffb8",
-                fontSize: "11.5px",
-                fontWeight: 700,
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-              }}
+              title="Storefront Channels & API Keys"
             >
-              <Plug size={12} /> Channels
+              <Plug size={14} />
+              <span>Channels</span>
             </button>
-
-            <span
-              title={tenant.sseConnected ? "Realtime SSE connected" : "Realtime SSE syncing"}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-                fontSize: "11px",
-                fontWeight: 600,
-                padding: "3px 8px",
-                borderRadius: "999px",
-                background: tenant.sseConnected ? "#dcfce7" : "#fef3c7",
-                color: tenant.sseConnected ? "#166534" : "#92400e",
-              }}
-            >
-              <Radio size={11} /> {tenant.sseConnected ? "Live" : "Syncing"}
-            </span>
 
             <NotificationsAndSecurityDrawer />
 
-            <div className="adminAvatar">{(currentAdminUser?.name || "WO").slice(0, 2).toUpperCase()}</div>
-            <button
-              className="adminLogoutButton"
-              onClick={handleLogout}
-              disabled={loggingOut}
-              title="Logout"
-              aria-label="Logout from admin"
-            >
-              <LogOut />
-              <span>{loggingOut ? "Logging out" : "Logout"}</span>
-            </button>
+            <div className="wsAccountMenuWrap" ref={accountMenuRef}>
+              <button
+                type="button"
+                className="wsAccountTrigger"
+                onClick={() => setAccountMenuOpen((prev) => !prev)}
+                aria-expanded={accountMenuOpen}
+                aria-haspopup="menu"
+                title={currentAdminUser?.email || currentAdminUser?.name || "Account"}
+              >
+                <span className="adminAvatar">
+                  {(currentAdminUser?.name || "WO").slice(0, 2).toUpperCase()}
+                </span>
+                <span className="wsAccountName wsHideBelow1220">
+                  {String(currentAdminUser?.name || "Owner").split(" ")[0]}
+                </span>
+                <ChevronDown size={13} className="wsHideBelow1220" />
+              </button>
+
+              {accountMenuOpen && (
+                <div className="wsAccountPopover" role="menu" aria-label="Account menu">
+                  <div className="wsAccountPopoverHead">
+                    <b>{currentAdminUser?.name || "Workspace Owner"}</b>
+                    <span>{currentAdminUser?.email || ""}</span>
+                  </div>
+                  <div className="wsSwitcherDivider" />
+                  {currentAdminUser?.isPlatformSuperAdmin && (
+                    <a href="/platform" className="wsAccountMenuItem" onClick={() => setAccountMenuOpen(false)}>
+                      <Sparkles size={14} />
+                      <span>Platform Super-Admin</span>
+                    </a>
+                  )}
+                  <a href="/" className="wsAccountMenuItem" onClick={() => setAccountMenuOpen(false)}>
+                    <ExternalLink size={14} />
+                    <span>Public Website</span>
+                  </a>
+                  <button
+                    type="button"
+                    className="wsAccountMenuItem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      setTenantCreateError("");
+                      setShowTenantCreateModal("workspace");
+                    }}
+                  >
+                    <Plus size={14} />
+                    <span>Create New Workspace</span>
+                  </button>
+                  <div className="wsSwitcherDivider" />
+                  <button
+                    type="button"
+                    className="wsAccountMenuItem isDanger"
+                    onClick={handleLogout}
+                    disabled={loggingOut}
+                  >
+                    <LogOut size={14} />
+                    <span>{loggingOut ? "Signing out..." : "Sign out"}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -1747,13 +2135,16 @@ export default function AdminDashboard({ initialSection = "" }) {
 
       {showIntegrationsDrawer && (
         <div
-          style={{ position: "fixed", inset: 0, background: "rgba(10, 20, 15, 0.55)", zIndex: 10200, display: "flex", justifyContent: "flex-end" }}
+          style={{ position: "fixed", inset: 0, background: "rgba(17, 20, 28, 0.48)", backdropFilter: "blur(3px)", zIndex: 10200, display: "flex", justifyContent: "flex-end" }}
           onClick={(e) => { if (e.target === e.currentTarget) setShowIntegrationsDrawer(false); }}
         >
-          <div style={{ width: "min(760px, 100vw)", height: "100%", background: "#f8faf8", overflowY: "auto", padding: "24px", boxShadow: "-8px 0 32px rgba(0,0,0,0.2)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
-              <h2 style={{ margin: 0, fontSize: "20px", color: "#132f22" }}>Store Integrations, Adapters &amp; API Keys</h2>
-              <button type="button" onClick={() => setShowIntegrationsDrawer(false)} style={{ background: "none", border: "none", cursor: "pointer" }}><X size={20} /></button>
+          <div style={{ width: "min(760px, 100vw)", height: "100%", background: "#fafafc", overflowY: "auto", padding: "24px", boxShadow: "-10px 0 36px rgba(17, 20, 28, 0.18)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "18px", paddingBottom: "14px", borderBottom: "1px solid #e5e8f0" }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: "19px", fontWeight: 700, color: "#11141c", letterSpacing: "-0.02em" }}>Store Channels, Webhooks &amp; API Keys</h2>
+                <p style={{ margin: "3px 0 0", fontSize: "12.5px", color: "#5a6376" }}>Connect custom storefronts, manage webhooks, and issue scoped Bearer API keys.</p>
+              </div>
+              <button type="button" className="shopifyRowBtn" onClick={() => setShowIntegrationsDrawer(false)} aria-label="Close channels drawer"><X size={18} /></button>
             </div>
             <IntegrationsWorkspace />
           </div>
@@ -1762,37 +2153,43 @@ export default function AdminDashboard({ initialSection = "" }) {
 
       {showTenantCreateModal && (
         <div
-          style={{ position: "fixed", inset: 0, background: "rgba(10, 20, 15, 0.55)", zIndex: 10300, display: "grid", placeItems: "center", padding: "16px" }}
+          style={{ position: "fixed", inset: 0, background: "rgba(17, 20, 28, 0.48)", backdropFilter: "blur(3px)", zIndex: 10300, display: "grid", placeItems: "center", padding: "16px" }}
           onClick={(e) => { if (e.target === e.currentTarget) setShowTenantCreateModal(null); }}
         >
-          <form onSubmit={handleCreateTenantEntity} style={{ width: "min(420px, 100%)", background: "#fff", borderRadius: "12px", padding: "22px", display: "grid", gap: "12px", boxShadow: "0 20px 50px rgba(0,0,0,0.25)" }}>
+          <form onSubmit={handleCreateTenantEntity} style={{ width: "min(440px, 100%)", background: "#ffffff", borderRadius: "14px", border: "1px solid #e5e8f0", padding: "24px", display: "grid", gap: "14px", boxShadow: "0 24px 56px rgba(17, 20, 28, 0.22)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ margin: 0 }}>{showTenantCreateModal === "workspace" ? "Create New Workspace" : "Connect New Store"}</h3>
-              <button type="button" onClick={() => setShowTenantCreateModal(null)} style={{ background: "none", border: "none", cursor: "pointer" }}><X size={18} /></button>
+              <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#11141c", letterSpacing: "-0.02em" }}>
+                {showTenantCreateModal === "workspace" ? "Create New Workspace" : "Add Store to Workspace"}
+              </h3>
+              <button type="button" className="shopifyRowBtn" onClick={() => setShowTenantCreateModal(null)} aria-label="Close modal"><X size={16} /></button>
             </div>
-            {tenantCreateError && <div style={{ background: "#fef2f2", color: "#b91c1c", padding: "8px 10px", borderRadius: "6px", fontSize: "12.5px" }}>{tenantCreateError}</div>}
-            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px", fontWeight: 600 }}>
-              Name
-              <input value={tenantCreateName} onChange={(e) => setTenantCreateName(e.target.value)} required placeholder={showTenantCreateModal === "workspace" ? "Acme Retail Group" : "US Shopify Flagship"} className="shopifyInput" />
+            {tenantCreateError && <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", padding: "9px 12px", borderRadius: "8px", fontSize: "12.5px" }}>{tenantCreateError}</div>}
+            <label style={{ display: "grid", gap: "5px", fontSize: "12.5px", fontWeight: 600, color: "#2d3444" }}>
+              {showTenantCreateModal === "workspace" ? "Workspace / Brand Name" : "Store Name"}
+              <input value={tenantCreateName} onChange={(e) => setTenantCreateName(e.target.value)} required placeholder={showTenantCreateModal === "workspace" ? "Khaadi Retail Group" : "Pakistan Flagship Store"} className="shopifyInput" />
             </label>
+            {showTenantCreateModal === "workspace" && (
+              <label style={{ display: "grid", gap: "5px", fontSize: "12.5px", fontWeight: 600, color: "#2d3444" }}>
+                Initial Store Name <span style={{ fontWeight: 400, color: "#8a93a6" }}>(optional)</span>
+                <input value={tenantCreateStoreName} onChange={(e) => setTenantCreateStoreName(e.target.value)} placeholder="Defaults to Primary Store" className="shopifyInput" />
+              </label>
+            )}
             {showTenantCreateModal === "store" && (
-              <label style={{ display: "grid", gap: "4px", fontSize: "12.5px", fontWeight: 600 }}>
-                Platform Type
+              <label style={{ display: "grid", gap: "5px", fontSize: "12.5px", fontWeight: 600, color: "#2d3444" }}>
+                Channel Type
                 <select value={tenantCreatePlatform} onChange={(e) => setTenantCreatePlatform(e.target.value)} className="shopifySelect">
                   <option value="native">Direct / Native Store</option>
-                  <option value="shopify">Shopify</option>
-                  <option value="woocommerce">WooCommerce</option>
-                  <option value="custom_headless">Custom Headless (API)</option>
+                  <option value="custom_headless">Custom Headless Storefront (API)</option>
                 </select>
               </label>
             )}
-            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px", fontWeight: 600 }}>
-              Currency
+            <label style={{ display: "grid", gap: "5px", fontSize: "12.5px", fontWeight: 600, color: "#2d3444" }}>
+              Default Currency
               <select value={tenantCreateCurrency} onChange={(e) => setTenantCreateCurrency(e.target.value)} className="shopifySelect">
                 {["USD", "EUR", "GBP", "PKR", "AED", "SAR", "INR", "CAD", "AUD"].map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </label>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", paddingTop: "4px" }}>
               <button type="button" onClick={() => setShowTenantCreateModal(null)} className="shopifyBtnSecondary">Cancel</button>
               <button type="submit" disabled={tenantCreating} className="shopifyBtnPrimary">{tenantCreating ? "Creating..." : "Create"}</button>
             </div>
@@ -1829,6 +2226,9 @@ export default function AdminDashboard({ initialSection = "" }) {
         setSelectedColors={setSelectedColors}
         colorHexMap={colorHexMap}
         setColorHexMap={setColorHexMap}
+        productAiDetecting={productAiDetecting}
+        productAiResult={productAiResult}
+        onRunProductAiDetection={() => runJevProductDetection()}
         insertProductDetailsFormat={insertProductDetailsFormat}
         productDetailsEditorRef={productDetailsEditorRef}
         productMedia={productMedia}
@@ -1883,7 +2283,7 @@ export default function AdminDashboard({ initialSection = "" }) {
           style={{
             position: "fixed",
             inset: 0,
-            backgroundColor: "rgba(10, 25, 18, 0.72)",
+            backgroundColor: "rgba(17, 20, 28, 0.52)",
             backdropFilter: "blur(4px)",
             zIndex: 100000,
             display: "flex",

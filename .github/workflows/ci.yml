@@ -1,0 +1,135 @@
+name: CommerceOS CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-unit:
+    name: Build & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build all workspaces
+        run: npm run build
+        env:
+          NODE_ENV: production
+          NEXT_TELEMETRY_DISABLED: "1"
+
+      - name: Run unit & proxy test suites
+        run: npm test
+        env:
+          NODE_ENV: test
+
+  integration-postgres:
+    name: PostgreSQL FORCE RLS & Business Integration Tests
+    runs-on: ubuntu-latest
+    needs: build-and-unit
+    services:
+      postgres:
+        image: postgres:17.4-alpine3.21
+        env:
+          POSTGRES_DB: commerce_os
+          POSTGRES_USER: commerce_admin
+          POSTGRES_PASSWORD: ci_pg_admin_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U commerce_admin -d commerce_os"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      valkey:
+        image: valkey/valkey:8.0.2-alpine3.21
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="valkey-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_ADMIN_URL: postgresql://commerce_admin:ci_pg_admin_password@127.0.0.1:5432/commerce_os
+      DATABASE_URL: postgresql://commerce_app:ci_pg_app_password@127.0.0.1:5432/commerce_os
+      POSTGRES_APP_USER: commerce_app
+      POSTGRES_APP_PASSWORD: ci_pg_app_password
+      DATABASE_APP_ROLE: commerce_app
+      REDIS_URL: redis://127.0.0.1:6379
+      AUTH_SECRET: ci-test-only-9f3e7b1c4d2a8056f1c9e3a4b7d2081f6e4c9a2b5d8013f7e2
+      ENCRYPTION_MASTER_KEY: 9f3e7b1c4d2a8056f1c9e3a4b7d2081f6e4c9a2b5d8013f7e2a6c4d9b1085f23
+      APP_BASE_URL: http://127.0.0.1:3000
+      CORS_ALLOWED_ORIGINS: http://127.0.0.1:3000
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared contracts
+        run: npm run build:shared
+
+      - name: Provision NOBYPASSRLS runtime role
+        run: npm run db:provision-role
+
+      - name: Apply database migrations
+        run: npm run db:migrate
+
+      - name: Verify zero pending migrations or checksum drift
+        run: npm run db:migrate:check
+
+      - name: Run full integration suite against PostgreSQL 17 (commerce_app)
+        run: npm run test:integration
+        env:
+          NODE_ENV: test
+
+  docker-build-verify:
+    name: Container Build Verification (${{ matrix.app }})
+    runs-on: ubuntu-latest
+    needs: build-and-unit
+    strategy:
+      fail-fast: false
+      matrix:
+        app:
+          - api
+          - worker
+          - web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build ${{ matrix.app }} container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/${{ matrix.app }}/Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -250,7 +250,11 @@ export class AuthTenantGuard implements CanActivate {
         .where(and(eq(stores.workspaceId, active.workspace.id), eq(stores.status, "active")));
 
       const headerStoreId = String(request.headers["x-store-id"] || "").trim();
-      const requestedStoreId = headerStoreId === "all" ? "" : headerStoreId || sessionRow.activeStoreId || "";
+      const sessionStoreFallback =
+        headerWorkspaceId && headerWorkspaceId !== sessionRow.activeWorkspaceId
+          ? ""
+          : sessionRow.activeStoreId || "";
+      const requestedStoreId = headerStoreId === "all" ? "" : headerStoreId || sessionStoreFallback;
 
       let activeStore: typeof stores.$inferSelect | null = null;
       if (requestedStoreId) {

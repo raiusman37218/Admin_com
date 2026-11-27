@@ -29,6 +29,7 @@ export function TenantProvider({ children }) {
   const [sseConnected, setSseConnected] = useState(false);
   const [lastRealtimeEvent, setLastRealtimeEvent] = useState(null);
   const [switchError, setSwitchError] = useState("");
+  const [apiOffline, setApiOffline] = useState(false);
   const listenersRef = useRef(new Set());
   const eventSeqRef = useRef(0);
 
@@ -44,13 +45,16 @@ export function TenantProvider({ children }) {
     try {
       const res = await apiFetch("/api/v1/auth/me", { cache: "no-store" });
       if (!res.ok) {
+        setApiOffline(res.status >= 502);
         setAuthenticated(false);
         setUser(null);
         setActiveWorkspace(null);
         setActiveStore(null);
+        setActiveTenantHeaders({ workspaceId: "", storeId: "" });
         setLoading(false);
         return;
       }
+      setApiOffline(false);
       const data = await res.json();
       setAuthenticated(Boolean(data.authenticated));
       setUser(data.user || null);
@@ -69,7 +73,9 @@ export function TenantProvider({ children }) {
         storeId: data.activeStore?.id || "",
       });
     } catch {
+      setApiOffline(true);
       setAuthenticated(false);
+      setActiveTenantHeaders({ workspaceId: "", storeId: "" });
     } finally {
       setLoading(false);
     }
@@ -115,7 +121,7 @@ export function TenantProvider({ children }) {
     };
   }, [authenticated, activeWorkspace?.id]);
 
-  const switchWorkspace = useCallback(async (workspaceId) => {
+  const switchWorkspace = useCallback(async (workspaceId, options = {}) => {
     const prevWorkspaceId = activeWorkspace?.id || "";
     const prevStoreId = activeStore?.id || "";
     setSwitchError("");
@@ -132,7 +138,11 @@ export function TenantProvider({ children }) {
         setSwitchError(extractApiError(body, "Unable to switch workspace."));
         return false;
       }
-      window.location.reload();
+      if (options.redirectTo) {
+        window.location.href = options.redirectTo;
+      } else if (options.reload !== false) {
+        window.location.reload();
+      }
       return true;
     } catch (err) {
       setActiveTenantHeaders({ workspaceId: prevWorkspaceId, storeId: prevStoreId });
@@ -212,6 +222,7 @@ export function TenantProvider({ children }) {
         sseConnected,
         lastRealtimeEvent,
         switchError,
+        apiOffline,
         refreshContext,
         refreshTenant: refreshContext,
         switchWorkspace,

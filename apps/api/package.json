@@ -8,9 +8,13 @@
     "start": "node dist/main.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/run-migrations.ts",
+    "db:migrate:status": "tsx src/db/run-migrations.ts --status",
+    "db:migrate:check": "tsx src/db/run-migrations.ts --status --check",
+    "db:migrate:prod": "node dist/db/run-migrations.js",
     "db:seed": "tsx src/db/seed.ts",
     "db:migrate-legacy": "tsx src/db/migrate-from-supabase.ts",
-    "test": "npm run build && node --test dist/**/*.test.js"
+    "test": "npm run build && node --test dist/**/*.test.js",
+    "test:integration": "npm run build && node --test --test-concurrency=1 dist/integration/**/*.integration.spec.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.758.0",
@@ -23,6 +27,7 @@
     "@nestjs/common": "^11.0.10",
     "@nestjs/core": "^11.0.10",
     "@nestjs/platform-fastify": "^11.0.10",
+    "@typesafe-ai/sdk": "^0.7.0",
     "bullmq": "^5.41.0",
     "drizzle-orm": "^0.40.0",
     "fastify": "^5.2.2",

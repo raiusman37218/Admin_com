@@ -189,7 +189,7 @@ export default function ProductsWorkspace({
   }, [products, tab, categoryFilter, sortBy]);
 
   const productStatusVisual = [
-    { label: "Active", value: activeCount, color: "#1d6840" },
+    { label: "Active", value: activeCount, color: "#2447c5" },
     { label: "Low / Out of stock", value: lowStockCount + outOfStockCount, color: "#d08a18" },
     { label: "Missing cost", value: missingCostCount, color: "#b73543" },
     { label: "Draft / Archived", value: draftCount + archivedCount, color: "#8aa08f" },
@@ -198,7 +198,7 @@ export default function ProductsWorkspace({
   const collectionVisual = collections.slice(0, 6).map((collection, index) => ({
     label: collection,
     value: nonArchivedProducts.filter((product) => (product.category || productCollection(product)) === collection).length,
-    color: ["#1d6840", "#4777a8", "#c78b2b", "#8d2449", "#6c7b43", "#7d5ba6"][index] || "#1d6840",
+    color: ["#2447c5", "#4777a8", "#c78b2b", "#8d2449", "#6c7b43", "#7d5ba6"][index] || "#2447c5",
   }));
 
   function exportProducts() {
@@ -342,88 +342,65 @@ export default function ProductsWorkspace({
   };
 
   return (
-    <>
-      <div className="adminTitle">
+    <div className="wsScreenStack">
+      <div className="wsPageHeader">
         <div>
-          <p>CATALOGUE &amp; MERCHANDISING</p>
           <h1>Products</h1>
-          <span>
-            Single source of truth for your storefront catalog, pricing, variants, categories, and unit costs — synced directly with Inventory, Orders, and Finance.
-          </span>
+          <p>Manage catalog items, variants, pricing, collections, and unit costs.</p>
         </div>
-        <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+        <div className="wsPageActions">
           {onNavigateToInventory && (
             <button
               type="button"
-              className="editProductButton"
-              style={{ padding: "10px 14px", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "6px" }}
+              className="shopifyBtnSecondary"
               onClick={() => onNavigateToInventory("stock")}
             >
-              <Boxes size={15} /> Stock &amp; Batches
+              <Boxes size={14} /> Inventory
             </button>
           )}
-          <button onClick={onAdd} disabled={loading} aria-busy={loading}>
-            <Plus /> Add product
+          <button type="button" className="shopifyBtnPrimary" onClick={onAdd} disabled={loading} aria-busy={loading}>
+            <Plus size={15} /> Add product
           </button>
         </div>
       </div>
 
-      {/* 5-Card Executive KPI Strip */}
-      <div className="miniMetricGrid productMetrics" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))" }}>
-        <article style={{ cursor: "pointer" }} onClick={() => setTab("All")}>
-          <Package />
-          <span>
-            <b>{nonArchivedProducts.length}</b>
-            Active Catalog ({activeCount} Live{draftCount ? ` · ${draftCount} Draft` : ""})
-          </span>
-        </article>
-        <article
-          style={{ cursor: onNavigateToInventory ? "pointer" : "default" }}
+      {/* Minimalist Unified Metric Strip */}
+      <div className="wsMetricStrip wsMetricCols5">
+        <div className="wsMetricCell isClickable" onClick={() => setTab("All")}>
+          <span className="wsMetricLabel">Active Catalog</span>
+          <strong className="wsMetricValue">{nonArchivedProducts.length}</strong>
+          <span className="wsMetricSub">{activeCount} live{draftCount ? ` · ${draftCount} draft` : ""}</span>
+        </div>
+        <div
+          className={`wsMetricCell ${onNavigateToInventory ? "isClickable" : ""}`}
           onClick={() => onNavigateToInventory && onNavigateToInventory("stock")}
-          title="Click to manage stock in Inventory"
         >
-          <Boxes />
-          <span>
-            <b>{totalStockUnits.toLocaleString()} units</b>
-            {getCurrencySymbol()}
-            {totalRetailValue.toLocaleString()} retail value
-          </span>
-        </article>
-        <article
-          style={{ cursor: onNavigateToCategories ? "pointer" : "default" }}
+          <span className="wsMetricLabel">Stock on Hand</span>
+          <strong className="wsMetricValue">{totalStockUnits.toLocaleString()}</strong>
+          <span className="wsMetricSub">{getCurrencySymbol()}{totalRetailValue.toLocaleString()} retail value</span>
+        </div>
+        <div
+          className={`wsMetricCell ${onNavigateToCategories ? "isClickable" : ""}`}
           onClick={() => onNavigateToCategories && onNavigateToCategories()}
-          title="Click to manage Categories & Collections"
         >
-          <Tags />
-          <span>
-            <b>{collections.length}</b>
-            Active Collections
-          </span>
-        </article>
-        <article
-          className={lowStockCount + outOfStockCount ? "alertMetric" : ""}
-          style={{ cursor: "pointer" }}
-          onClick={() => setTab("Low stock")}
-          title="Filter low or out-of-stock products"
-        >
-          <AlertTriangle />
-          <span>
-            <b>{lowStockCount + outOfStockCount}</b>
-            Low / Out of Stock ({outOfStockCount} out)
-          </span>
-        </article>
-        <article
-          className={missingCostCount ? "alertMetric" : ""}
-          style={{ cursor: "pointer" }}
-          onClick={() => setTab("Missing cost")}
-          title="Products without unit cost (COGS) affect Finance net profit"
-        >
-          <Calculator />
-          <span>
-            <b>{missingCostCount}</b>
-            {missingCostCount ? "Missing Unit Cost (COGS)" : "All Costs Configured ✓"}
-          </span>
-        </article>
+          <span className="wsMetricLabel">Collections</span>
+          <strong className="wsMetricValue">{collections.length}</strong>
+          <span className="wsMetricSub">Active categories</span>
+        </div>
+        <div className="wsMetricCell isClickable" onClick={() => setTab("Low stock")}>
+          <span className="wsMetricLabel">Low / Out of Stock</span>
+          <strong className={`wsMetricValue ${lowStockCount + outOfStockCount ? "isAlert" : ""}`}>
+            {lowStockCount + outOfStockCount}
+          </strong>
+          <span className="wsMetricSub">{outOfStockCount} out of stock</span>
+        </div>
+        <div className="wsMetricCell isClickable" onClick={() => setTab("Missing cost")}>
+          <span className="wsMetricLabel">Unit Cost (COGS)</span>
+          <strong className={`wsMetricValue ${missingCostCount ? "isAlert" : "isAccent"}`}>
+            {missingCostCount || "All set"}
+          </strong>
+          <span className="wsMetricSub">{missingCostCount ? "Missing cost setup" : "100% configured"}</span>
+        </div>
       </div>
 
       {/* Missing Cost / Low Stock Quick Action Banner */}
@@ -513,7 +490,7 @@ export default function ProductsWorkspace({
               style={{
                 padding: "7px 11px",
                 borderRadius: "8px",
-                border: "1px solid #d4e0d6",
+                border: "1px solid #d1d6e2",
                 fontSize: "12.5px",
                 fontWeight: 600,
                 color: "#163022",
@@ -535,7 +512,7 @@ export default function ProductsWorkspace({
               style={{
                 padding: "7px 11px",
                 borderRadius: "8px",
-                border: "1px solid #d4e0d6",
+                border: "1px solid #d1d6e2",
                 fontSize: "12.5px",
                 fontWeight: 600,
                 color: "#163022",
@@ -572,7 +549,7 @@ export default function ProductsWorkspace({
             onClick={() => setCategoryFilter("ALL")}
             style={{
               cursor: "pointer",
-              background: categoryFilter === "ALL" ? "#16452c" : undefined,
+              background: categoryFilter === "ALL" ? "#2447c5" : undefined,
               color: categoryFilter === "ALL" ? "#fff" : undefined,
               fontWeight: categoryFilter === "ALL" ? 700 : 500,
             }}
@@ -588,7 +565,7 @@ export default function ProductsWorkspace({
                 onClick={() => setCategoryFilter(activeCol ? "ALL" : collection)}
                 style={{
                   cursor: "pointer",
-                  background: activeCol ? "#16452c" : undefined,
+                  background: activeCol ? "#2447c5" : undefined,
                   color: activeCol ? "#fff" : undefined,
                   fontWeight: activeCol ? 700 : 500,
                 }}
@@ -718,8 +695,8 @@ export default function ProductsWorkspace({
                               fontSize: "11px",
                               padding: "2px 6px",
                               borderRadius: "6px",
-                              border: "1px solid #d4e0d6",
-                              background: "#f8faf8",
+                              border: "1px solid #d1d6e2",
+                              background: "#fafafc",
                               color: "#334155",
                               cursor: "pointer",
                             }}
@@ -766,7 +743,7 @@ export default function ProductsWorkspace({
                           </small>
                         )}
                         {Array.isArray(product.categories) && product.categories.length > 1 && (
-                          <small style={{ fontSize: "11px", color: "#1d6840", fontWeight: 600 }}>
+                          <small style={{ fontSize: "11px", color: "#2447c5", fontWeight: 600 }}>
                             +{product.categories.length - 1} more collection{product.categories.length > 2 ? "s" : ""}
                           </small>
                         )}
@@ -962,7 +939,7 @@ export default function ProductsWorkspace({
         onConfirmImport={handleCommitCSVImport}
         onClose={() => !csvImportState.importing && setCsvImportState({ isOpen: false, file: null, rows: [], csvText: "", importing: false, error: "" })}
       />
-    </>
+    </div>
   );
 }
 
@@ -980,6 +957,9 @@ export function ProductEditorModal({
   setSelectedColors,
   colorHexMap,
   setColorHexMap,
+  productAiDetecting = false,
+  productAiResult = null,
+  onRunProductAiDetection,
   insertProductDetailsFormat,
   productDetailsEditorRef,
   productMedia,
@@ -1173,13 +1153,201 @@ export function ProductEditorModal({
 
               {/* Card 2: Media */}
               <div className="shopifyCard">
-                <div className="shopifyCardHeader">
+                <div className="shopifyCardHeader" style={{ gap: "10px", flexWrap: "wrap" }}>
                   <div>
                     <h3 className="shopifyCardTitle">Media</h3>
-                    <p className="shopifyCardSubtitle">Add photos of your product from different angles</p>
+                    <p className="shopifyCardSubtitle">Add photos — TypeSafe Jev AI auto-detects garment colors</p>
                   </div>
-                  <span className="shopifyBadgeCount">{productMedia.length} / 8 photos</span>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    {typeof onRunProductAiDetection === "function" && (
+                      <button
+                        type="button"
+                        onClick={onRunProductAiDetection}
+                        disabled={productAiDetecting}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          height: "30px",
+                          padding: "0 11px",
+                          borderRadius: "7px",
+                          border: "1px solid #c7d2fe",
+                          background: productAiDetecting ? "#eef2ff" : "#f5f7ff",
+                          color: "#2447c5",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: productAiDetecting ? "wait" : "pointer",
+                        }}
+                        title="Detect product color & category with TypeSafe Jev AI"
+                      >
+                        {productAiDetecting ? (
+                          <>
+                            <Loader2 size={13} className="animate-spin" />
+                            <span>Scanning with Jev...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles size={13} />
+                            <span>Detect Colors (Jev AI)</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                    <span className="shopifyBadgeCount">{productMedia.length} / 8 photos</span>
+                  </div>
                 </div>
+
+                {(productAiDetecting || productAiResult) && (
+                  <div
+                    style={{
+                      marginBottom: "12px",
+                      padding: "10px 12px",
+                      borderRadius: "8px",
+                      border: productAiDetecting
+                        ? "1px solid #c7d2fe"
+                        : productAiResult?.ok
+                          ? "1px solid #bbf7d0"
+                          : productAiResult?.configured === false
+                            ? "1px solid #fde68a"
+                            : "1px solid #fecaca",
+                      background: productAiDetecting
+                        ? "#f8faff"
+                        : productAiResult?.ok
+                          ? "#f0fdf4"
+                          : productAiResult?.configured === false
+                            ? "#fffbeb"
+                            : "#fef2f2",
+                      fontSize: "12.5px",
+                      display: "grid",
+                      gap: "6px",
+                    }}
+                  >
+                    {productAiDetecting ? (
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "#1e3a8a", fontWeight: 600 }}>
+                        <Loader2 size={14} className="animate-spin" />
+                        <span>TypeSafe Jev is analyzing product shade &amp; category...</span>
+                      </div>
+                    ) : productAiResult?.ok ? (
+                      <>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", color: "#166534", fontWeight: 650 }}>
+                            <Sparkles size={13} color="#16a34a" />
+                            Jev AI detected:{" "}
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "5px",
+                                padding: "2px 8px",
+                                borderRadius: "999px",
+                                background: "#ffffff",
+                                border: "1px solid #86efac",
+                                color: "#14532d",
+                              }}
+                            >
+                              <span
+                                style={{
+                                  width: "9px",
+                                  height: "9px",
+                                  borderRadius: "50%",
+                                  border: "1px solid rgba(15,23,42,0.18)",
+                                  background: productAiResult.primaryHex || getColorHex(productAiResult.primaryColor),
+                                }}
+                              />
+                              {productAiResult.primaryColor}
+                            </span>
+                            {typeof productAiResult.confidence === "number" && (
+                              <span style={{ fontSize: "11.5px", fontWeight: 500, color: "#15803d" }}>
+                                ({Math.round(productAiResult.confidence * 100)}% confidence)
+                              </span>
+                            )}
+                          </span>
+                          <span style={{ fontSize: "11px", color: "#4b5563" }}>
+                            Auto-added to Color Variants
+                          </span>
+                        </div>
+
+                        {Array.isArray(productAiResult.suggestedColors) && productAiResult.suggestedColors.length > 0 && (
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                            <span style={{ fontSize: "11.5px", color: "#374151", fontWeight: 500 }}>Secondary shades:</span>
+                            {productAiResult.suggestedColors
+                              .filter((s) => !selectedColors.includes(s.name))
+                              .map((s) => (
+                                <button
+                                  key={s.name}
+                                  type="button"
+                                  onClick={() => {
+                                    setColorHexMap((prev) => ({ ...prev, [s.name]: s.hex || getColorHex(s.name) }));
+                                    setSelectedColors((prev) => (prev.includes(s.name) ? prev : [...prev, s.name]));
+                                  }}
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "5px",
+                                    padding: "2px 8px",
+                                    borderRadius: "999px",
+                                    border: "1px solid #cbd5e1",
+                                    background: "#ffffff",
+                                    color: "#1e293b",
+                                    fontSize: "11.5px",
+                                    fontWeight: 600,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      width: "8px",
+                                      height: "8px",
+                                      borderRadius: "50%",
+                                      background: s.hex || getColorHex(s.name),
+                                      border: "1px solid rgba(15,23,42,0.18)",
+                                    }}
+                                  />
+                                  + {s.name} ({Math.round((s.probability || 0) * 100)}%)
+                                </button>
+                              ))}
+                          </div>
+                        )}
+
+                        {productAiResult.suggestedCategory &&
+                          normalizeCategory(productAiResult.suggestedCategory).toLowerCase() !==
+                            normalizeCategory(productCategory).toLowerCase() && (
+                            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                              <span style={{ fontSize: "11.5px", color: "#374151" }}>
+                                Suggested category: <b>{productAiResult.suggestedCategory}</b>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setProductCategory(productAiResult.suggestedCategory)}
+                                style={{
+                                  padding: "2px 8px",
+                                  borderRadius: "6px",
+                                  border: "1px solid #93c5fd",
+                                  background: "#eff6ff",
+                                  color: "#1d4ed8",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Apply category
+                              </button>
+                            </div>
+                          )}
+                      </>
+                    ) : productAiResult?.configured === false ? (
+                      <div style={{ color: "#92400e", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                        <span>
+                          <b>Jev AI ready:</b> Add <code>TYPESAFE_API_KEY=...</code> to your <code>.env</code> file, then click <b>Detect Colors (Jev AI)</b>.
+                        </span>
+                      </div>
+                    ) : (
+                      <div style={{ color: "#b91c1c" }}>
+                        {productAiResult?.error || productAiResult?.message || "Unable to run Jev AI color detection."}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Hidden file input */}
                 <input
@@ -1319,9 +1487,9 @@ export function ProductEditorModal({
                         gap: "6px",
                         padding: "5px 12px",
                         borderRadius: "7px",
-                        border: "1px solid #16452c",
+                        border: "1px solid #2447c5",
                         background: "#f0fdf4",
-                        color: "#16452c",
+                        color: "#2447c5",
                         fontSize: "12px",
                         fontWeight: "750",
                         cursor: "pointer",
@@ -1611,7 +1779,7 @@ export function ProductEditorModal({
                                 setBottomOptions(isCoordCategory ? DEFAULT_COORD_BOTTOM_OPTIONS : isSuit3pcCategory ? DEFAULT_SUIT_3PC_OPTIONS : DEFAULT_KURTI_BOTTOM_OPTIONS);
                               }
                             }}
-                            style={{ width: "16px", height: "16px", accentColor: "#1d6840" }}
+                            style={{ width: "16px", height: "16px", accentcolor: "#2447c5" }}
                           />
                           Enable pairing options
                         </label>
@@ -1628,7 +1796,7 @@ export function ProductEditorModal({
                               <button
                                 type="button"
                                 onClick={() => setBottomOptions(isCoordCategory ? DEFAULT_COORD_BOTTOM_OPTIONS : isSuit3pcCategory ? DEFAULT_SUIT_3PC_OPTIONS : DEFAULT_KURTI_BOTTOM_OPTIONS)}
-                                style={{ fontSize: "11px", color: "#1d6840", background: "none", border: "none", cursor: "pointer", textDecoration: "underline", fontWeight: 600 }}
+                                style={{ fontSize: "11px", color: "#2447c5", background: "none", border: "none", cursor: "pointer", textDecoration: "underline", fontWeight: 600 }}
                               >
                                 Reset to Category Defaults
                               </button>
@@ -1653,9 +1821,9 @@ export function ProductEditorModal({
                                       fontSize: "12px",
                                       padding: "5px 11px",
                                       borderRadius: "6px",
-                                      border: exists ? "1.5px solid #1d6840" : "1px solid #d1d5db",
+                                      border: exists ? "1.5px solid #2447c5" : "1px solid #d1d5db",
                                       background: exists ? "#e8f5e9" : "#fff",
-                                      color: exists ? "#1d6840" : "#374151",
+                                      color: exists ? "#2447c5" : "#374151",
                                       fontWeight: exists ? 600 : 400,
                                       cursor: "pointer",
                                     }}
@@ -1801,7 +1969,7 @@ export function ProductEditorModal({
                               disabled={!newBottomName.trim()}
                               style={{
                                 padding: "6px 14px",
-                                background: newBottomName.trim() ? "#1d6840" : "#d1d5db",
+                                background: newBottomName.trim() ? "#2447c5" : "#d1d5db",
                                 color: "#fff",
                                 border: "none",
                                 borderRadius: "4px",

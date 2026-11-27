@@ -4,7 +4,12 @@ import { Queue, Worker } from "bullmq";
 import Redis from "ioredis";
 import pino from "pino";
 import postgres from "postgres";
-import { normalizePgUrl, QUEUE_NAMES } from "@commerce-os/shared";
+import {
+  createErrorReporter,
+  isPlaceholderSecret,
+  normalizePgUrl,
+  QUEUE_NAMES,
+} from "@commerce-os/shared";
 import {
   closeMailTransporter,
   processCommerceSync,
@@ -13,6 +18,7 @@ import {
   processNotificationEmail,
   processOutboundWebhook,
 } from "./processors/worker-handlers";
+import { startWorkerHealthServer } from "./health-server";
 
 function loadWorkerDotEnv(): void {
   const candidates = [
@@ -52,8 +58,15 @@ function loadWorkerDotEnv(): void {
 async function bootstrapWorker() {
   loadWorkerDotEnv();
 
+  const nodeEnv = process.env.NODE_ENV || "development";
+  const release = process.env.APP_RELEASE || "";
   const logger = pino({
-    level: process.env.NODE_ENV === "production" ? "info" : "debug",
+    base: {
+      service: "commerce-os-worker",
+      env: nodeEnv,
+      ...(release ? { release } : {}),
+    },
+    level: process.env.LOG_LEVEL || (nodeEnv === "production" ? "info" : "debug"),
     redact: [
       "apiToken",
       "apiSecret",
@@ -67,17 +80,24 @@ async function bootstrapWorker() {
   });
 
   if (
-    process.env.NODE_ENV === "production" &&
-    (!process.env.ENCRYPTION_MASTER_KEY ||
-      process.env.ENCRYPTION_MASTER_KEY.startsWith("0123456789abcdef"))
+    nodeEnv === "production" &&
+    isPlaceholderSecret(process.env.ENCRYPTION_MASTER_KEY || "")
   ) {
-    throw new Error("Production worker requires a strong ENCRYPTION_MASTER_KEY.");
+    throw new Error("Production worker requires a strong non-placeholder ENCRYPTION_MASTER_KEY.");
   }
+
+  const errorReporter = createErrorReporter({
+    service: "commerce-os-worker",
+    environment: process.env.SENTRY_ENVIRONMENT || nodeEnv,
+    release: release || undefined,
+    sentryDsn: process.env.SENTRY_DSN || undefined,
+    alertWebhookUrl: process.env.ERROR_ALERT_WEBHOOK_URL || undefined,
+  });
 
   const redisUrl = process.env.REDIS_URL || "redis://localhost:6379";
   const dbUrl =
-    process.env.DATABASE_ADMIN_URL ||
     process.env.DATABASE_URL ||
+    process.env.DATABASE_ADMIN_URL ||
     "postgresql://commerce_app:change_me@localhost:5432/commerce_os";
   const concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY || 5));
 
@@ -159,23 +179,73 @@ async function bootstrapWorker() {
       );
     });
     w.on("failed", (job, err) => {
+      const maxAttempts = Number(job?.opts?.attempts ?? 1);
+      const attemptsMade = job?.attemptsMade ?? 0;
       logger.error(
-        { queue: w.name, jobId: job?.id, jobName: job?.name, attemptsMade: job?.attemptsMade, err: err.message },
+        { queue: w.name, jobId: job?.id, jobName: job?.name, attemptsMade, maxAttempts, err: err.message },
         "Background job failed",
       );
+      if (attemptsMade >= maxAttempts) {
+        void errorReporter.captureException(err, {
+          queue: w.name,
+          jobId: job?.id,
+          jobName: job?.name,
+          attemptsMade,
+          maxAttempts,
+        });
+      }
     });
     w.on("stalled", (jobId) => {
       logger.warn({ queue: w.name, jobId }, "Background job stalled");
     });
     w.on("error", (err) => {
       logger.error({ queue: w.name, err: err.message }, "Worker instance error");
+      void errorReporter.captureException(err, { queue: w.name, kind: "workerError" });
     });
   }
 
-  logger.info({ queues: Object.values(QUEUE_NAMES), concurrency }, "CommerceOS BullMQ Worker online");
-
   let isShuttingDown = false;
-  const shutdown = async (signal: string) => {
+  const rawHealthPort = process.env.WORKER_HEALTH_PORT;
+  const parsedHealthPort = rawHealthPort === undefined ? 4001 : Number(rawHealthPort);
+  const healthServer = await startWorkerHealthServer({
+    port: Number.isFinite(parsedHealthPort) ? parsedHealthPort : 4001,
+    enabled: Number.isFinite(parsedHealthPort) && parsedHealthPort > 0,
+    host: "127.0.0.1",
+    logger,
+    getStats: () => ({
+      concurrency,
+      queues: Object.values(QUEUE_NAMES),
+      errorMonitoring: errorReporter.isEnabled(),
+    }),
+    checkReady: async () => {
+      if (isShuttingDown) {
+        return { ok: false, details: { shuttingDown: true } };
+      }
+      const [dbOk, redisOk] = await Promise.all([
+        sql`SELECT 1`.then(() => true).catch(() => false),
+        redis.ping().then((res) => res === "PONG").catch(() => false),
+      ]);
+      return {
+        ok: dbOk && redisOk,
+        details: {
+          database: dbOk ? "ok" : "error",
+          redis: redisOk ? "ok" : "error",
+        },
+      };
+    },
+  });
+
+  logger.info(
+    {
+      queues: Object.values(QUEUE_NAMES),
+      concurrency,
+      healthPort: healthServer.port || null,
+      errorMonitoring: errorReporter.isEnabled(),
+    },
+    "CommerceOS BullMQ Worker online",
+  );
+
+  const shutdown = async (signal: string, exitCode = 0) => {
     if (isShuttingDown) return;
     isShuttingDown = true;
     logger.info({ signal }, "Shutting down worker gracefully...");
@@ -187,6 +257,7 @@ async function bootstrapWorker() {
     forceTimer.unref?.();
 
     await Promise.allSettled([
+      healthServer.close(),
       ...workers.map((w) => w.close()),
       courierQueue.close(),
       outboundWebhooksQueue.close(),
@@ -195,11 +266,28 @@ async function bootstrapWorker() {
     closeMailTransporter();
     await Promise.allSettled([redis.quit(), sql.end({ timeout: 5 })]);
     clearTimeout(forceTimer);
-    process.exit(0);
+    process.exit(exitCode);
   };
 
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
-  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("unhandledRejection", (reason) => {
+    logger.error(
+      { err: reason instanceof Error ? { name: reason.name, message: reason.message, stack: reason.stack } : reason },
+      "Unhandled promise rejection in worker process",
+    );
+    void errorReporter.captureException(reason, { kind: "unhandledRejection" });
+  });
+
+  process.on("uncaughtException", (err) => {
+    logger.fatal(
+      { err: { name: err.name, message: err.message, stack: err.stack } },
+      "Uncaught exception in worker process",
+    );
+    void errorReporter.captureException(err, { kind: "uncaughtException" });
+    void shutdown("uncaughtException", 1);
+  });
+
+  process.on("SIGTERM", () => void shutdown("SIGTERM", 0));
+  process.on("SIGINT", () => void shutdown("SIGINT", 0));
 }
 
 bootstrapWorker().catch((err) => {

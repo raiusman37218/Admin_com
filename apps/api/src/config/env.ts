@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { isPlaceholderSecret } from "@commerce-os/shared";
 
 let dotEnvLoaded = false;
 
@@ -79,11 +80,41 @@ const EnvSchema = z.object({
   R2_ENDPOINT: z.string().optional().default(""),
   R2_PUBLIC_BASE_URL: z.string().optional().default(""),
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(50).default(12),
+
+  // Observability, Error Monitoring, Database App Role & SMTP Diagnostics
+  LOG_LEVEL: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).optional(),
+  ),
+  APP_RELEASE: z.string().optional().default(""),
+  SENTRY_DSN: z.string().optional().default(""),
+  SENTRY_ENVIRONMENT: z.string().optional().default(""),
+  ERROR_ALERT_WEBHOOK_URL: z.string().optional().default(""),
+  DATABASE_APP_ROLE: z.string().optional().default("commerce_app"),
+  SMTP_HOST: z.string().optional().default(""),
+  SMTP_PORT: z.preprocess(
+    (v) => (v === "" || v === undefined ? 587 : v),
+    z.coerce.number().int().min(1).max(65535),
+  ),
+  SMTP_FROM: z.string().optional().default(""),
+
+  // SaaS Billing Gateways (Optional — Stripe card checkout + webhook signature verification)
+  STRIPE_SECRET_KEY: z.string().optional().default(""),
+  STRIPE_WEBHOOK_SECRET: z.string().optional().default(""),
+
+  // TypeSafe AI — Jev System One Decision Model (Product Color & Category Detection)
+  TYPESAFE_API_KEY: z.string().optional().default(""),
+  TYPESAFE_BASE_URL: z.string().optional().default(""),
+  TYPESAFE_DEFAULT_MODEL: z.string().optional().default("jev-latest"),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;
 
 let cachedEnv: AppEnv | null = null;
+
+export function resetEnvCacheForTests(): void {
+  cachedEnv = null;
+}
 
 export function getEnv(): AppEnv {
   if (cachedEnv) return cachedEnv;
@@ -95,10 +126,12 @@ export function getEnv(): AppEnv {
   }
   if (
     parsed.data.NODE_ENV === "production" &&
-    (parsed.data.AUTH_SECRET.startsWith("dev-only") ||
-      parsed.data.ENCRYPTION_MASTER_KEY.startsWith("0123456789abcdef"))
+    (parsed.data.AUTH_SECRET.length < 32 ||
+      isPlaceholderSecret(parsed.data.AUTH_SECRET) ||
+      parsed.data.ENCRYPTION_MASTER_KEY.length < 32 ||
+      isPlaceholderSecret(parsed.data.ENCRYPTION_MASTER_KEY))
   ) {
-    throw new Error("Production requires strong AUTH_SECRET and ENCRYPTION_MASTER_KEY.");
+    throw new Error("Production requires strong non-placeholder AUTH_SECRET and ENCRYPTION_MASTER_KEY (min 32 chars).");
   }
   cachedEnv = parsed.data;
   return cachedEnv;

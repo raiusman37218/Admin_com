@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiFetch } from "../lib/apiClient";
+import { apiFetch, extractApiError } from "../lib/apiClient";
 import { formatTenantMoney } from "../lib/formatCurrency";
 import {
   Activity,
@@ -81,7 +81,7 @@ function safeNumber(value, fallback = 0) {
 }
 
 function EventBadge({ name }) {
-  const palette = EVENT_COLORS[name] || { background: "#f3f5f3", color: "#405a4c", border: "#dce4dd" };
+  const palette = EVENT_COLORS[name] || { background: "#f3f5f3", color: "#405a4c", border: "#e5e8f0" };
   return (
     <span
       className="eventsWorkspaceBadge"
@@ -562,7 +562,7 @@ function ActivityTable({ events, selectedEvent, onSelect, loading, filterState, 
               onClick={() => setFilterState((state) => ({ ...state, query: "" }))}
               style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0 }}
             >
-              <X size={14} color="#8a9c90" />
+              <X size={14} color="#8a93a6" />
             </button>
           )}
         </label>
@@ -1001,8 +1001,8 @@ export default function EventsWorkspace({ onNavigateToSettings, onNavigateToOrde
       try {
         const params = new URLSearchParams({ days: String(Number(period)), limit: "500" });
         const response = await apiFetch(`/api/v1/events?${params.toString()}`, { cache: "no-store" });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "Unable to load tracking events.");
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(extractApiError(result, "Unable to load tracking events."));
         setEvents(result.events || []);
         setSummary(result.summary || null);
         setLastLoadedAt(new Date());

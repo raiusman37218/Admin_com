@@ -327,13 +327,19 @@ export class CouriersController {
             pickupAddressCode: input.pickupAddressCode || null,
             credentialsEncrypted,
             settings: input.settings,
-            capabilities: input.capabilities || {
-              booking: input.provider === "postex" || input.provider === "manual",
-              tracking: input.provider === "postex",
-              settlements: input.provider === "postex",
-              cities: input.provider === "postex",
-              webhooks: false,
-            },
+            capabilities: input.capabilities || (() => {
+              try {
+                return this.adapterRegistry.get(input.provider).capabilities;
+              } catch {
+                return {
+                  booking: input.provider === "manual",
+                  tracking: false,
+                  settlements: false,
+                  cities: false,
+                  webhooks: false,
+                };
+              }
+            })(),
           })
           .returning();
       }

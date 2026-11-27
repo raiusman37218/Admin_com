@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeftRight, Building2, CheckCircle2, ClipboardList, Plus, RefreshCw, Trash2, Truck, XCircle } from "lucide-react";
-import { apiFetch } from "../../lib/apiClient";
+import { apiFetch, extractApiError } from "../../lib/apiClient";
 import { formatTenantMoney } from "../../lib/formatCurrency";
 
 export default function MultiWarehouseWorkspace({ view = "locations", products = [], onInventoryChanged }) {
@@ -119,8 +119,8 @@ export default function MultiWarehouseWorkspace({ view = "locations", products =
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: whName, code: whCode, city: whCity, address: whAddress, isDefault: whDefault }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to create warehouse.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to create warehouse."));
       setWhName(""); setWhCode(""); setWhCity(""); setWhAddress(""); setWhDefault(false);
       setNotice(`Warehouse "${data.location.name}" created.`);
       await loadData();
@@ -134,9 +134,9 @@ export default function MultiWarehouseWorkspace({ view = "locations", products =
   async function handleDeleteWarehouse(id) {
     setError("");
     const res = await apiFetch(`/api/v1/inventory/locations/${id}`, { method: "DELETE" });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setError(data.error || "Unable to delete warehouse.");
+      setError(extractApiError(data, "Unable to delete warehouse."));
       return;
     }
     setNotice("Warehouse removed.");
@@ -160,8 +160,8 @@ export default function MultiWarehouseWorkspace({ view = "locations", products =
           items: [{ variantId: trVariantId, quantity: Number(trQty) }],
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to create transfer.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to create transfer."));
       setTrNotes("");
       setNotice(`Transfer ${data.transfer.transferNumber} created (${data.transfer.status}).`);
       await loadData();
@@ -182,8 +182,8 @@ export default function MultiWarehouseWorkspace({ view = "locations", products =
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `Unable to ${action} transfer.`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, `Unable to ${action} transfer.`));
       setNotice(`Transfer ${action === "receive" ? "received at destination" : "cancelled"}.`);
       await loadData();
       if (onInventoryChanged) onInventoryChanged();
@@ -210,8 +210,8 @@ export default function MultiWarehouseWorkspace({ view = "locations", products =
           items: [{ variantId: poVariantId, quantityOrdered: Number(poQty), unitCost: Number(poCost) }],
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to create purchase order.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to create purchase order."));
       setPoNotes("");
       setNotice(`Purchase Order ${data.purchaseOrder.poNumber} created (+${poQty} incoming).`);
       await loadData();
@@ -232,8 +232,8 @@ export default function MultiWarehouseWorkspace({ view = "locations", products =
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to receive PO.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to receive PO."));
       setNotice("Purchase Order stock received into warehouse on-hand inventory.");
       await loadData();
       if (onInventoryChanged) onInventoryChanged();
@@ -249,8 +249,8 @@ export default function MultiWarehouseWorkspace({ view = "locations", products =
     setError("");
     try {
       const res = await apiFetch(`/api/v1/inventory/purchase-orders/${id}/cancel`, { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to cancel PO.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to cancel PO."));
       setNotice("Purchase Order cancelled and incoming quantities cleared.");
       await loadData();
       if (onInventoryChanged) onInventoryChanged();

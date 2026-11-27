@@ -8,11 +8,25 @@ import {
 import { FastifyReply, FastifyRequest } from "fastify";
 import pino from "pino";
 import { ZodError } from "zod";
+import { createErrorReporter, type ErrorReporter } from "@commerce-os/shared";
 import { getEnv } from "../../config/env";
+
+const REQUEST_ID_RX = /^[a-zA-Z0-9._-]{1,64}$/;
 
 const errorLogger = pino({
   name: "http-exception",
-  level: process.env.NODE_ENV === "test" ? "silent" : process.env.NODE_ENV === "production" ? "info" : "debug",
+  base: {
+    service: "commerce-os-api",
+    env: process.env.NODE_ENV || "development",
+    ...(process.env.APP_RELEASE ? { release: process.env.APP_RELEASE } : {}),
+  },
+  level:
+    process.env.LOG_LEVEL ||
+    (process.env.NODE_ENV === "test"
+      ? "silent"
+      : process.env.NODE_ENV === "production"
+        ? "info"
+        : "debug"),
   redact: [
     "req.headers.authorization",
     "req.headers.cookie",
@@ -20,8 +34,25 @@ const errorLogger = pino({
     "apiToken",
     "apiSecret",
     "accessToken",
+    "smtpPass",
+    "totp",
   ],
 });
+
+let cachedReporter: ErrorReporter | null = null;
+
+function getExceptionReporter(): ErrorReporter {
+  if (cachedReporter) return cachedReporter;
+  const env = getEnv();
+  cachedReporter = createErrorReporter({
+    service: "commerce-os-api",
+    environment: env.SENTRY_ENVIRONMENT || env.NODE_ENV,
+    release: env.APP_RELEASE || undefined,
+    sentryDsn: env.SENTRY_DSN || undefined,
+    alertWebhookUrl: env.ERROR_ALERT_WEBHOOK_URL || undefined,
+  });
+  return cachedReporter;
+}
 
 @Catch()
 export class GlobalHttpExceptionFilter implements ExceptionFilter {
@@ -31,7 +62,11 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<FastifyRequest>();
     const isProd = getEnv().NODE_ENV === "production";
     const safePath = String(request.url || "").split("?")[0];
-    const requestId = String(request.headers["x-request-id"] || "");
+    const headerRequestId = String(request.headers["x-request-id"] || "").trim();
+    const rawRequestId =
+      headerRequestId ||
+      String((request as unknown as { id?: unknown }).id || "").trim();
+    const requestId = REQUEST_ID_RX.test(rawRequestId) ? rawRequestId : "";
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let code = "INTERNAL_ERROR";
@@ -75,11 +110,29 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
         },
         "Unhandled server exception",
       );
+      void getExceptionReporter().captureException(exception, {
+        requestId: requestId || undefined,
+        method: request.method,
+        path: safePath,
+        status,
+        code,
+      });
     } else if (status >= 400) {
       errorLogger.debug(
-        { status, code, method: request.method, path: safePath, requestId: requestId || undefined, message },
+        {
+          status,
+          code,
+          method: request.method,
+          path: safePath,
+          requestId: requestId || undefined,
+          message,
+        },
         "Client HTTP exception",
       );
+    }
+
+    if (requestId) {
+      reply.header("x-request-id", requestId);
     }
 
     reply.status(status).send({
@@ -90,6 +143,7 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
         message,
         ...(details ? { fields: details } : {}),
         path: safePath,
+        ...(requestId ? { requestId } : {}),
         timestamp: new Date().toISOString(),
       },
     });

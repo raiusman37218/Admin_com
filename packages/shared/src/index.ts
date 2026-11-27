@@ -3,6 +3,8 @@ export * from "./money";
 export * from "./csv";
 export * from "./order-lifecycle";
 export * from "./pg-connection";
+export * from "./observability";
+export * from "./billing-plans";
 export * from "./contracts/commerce-adapter";
 export * from "./contracts/courier-adapter";
 export * from "./contracts/events";

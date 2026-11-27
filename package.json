@@ -18,9 +18,17 @@
     "build:web": "npm run build --workspace=@commerce-os/web",
     "db:generate": "npm run db:generate --workspace=@commerce-os/api",
     "db:migrate": "npm run db:migrate --workspace=@commerce-os/api",
+    "db:migrate:status": "npm run db:migrate:status --workspace=@commerce-os/api",
+    "db:migrate:check": "npm run db:migrate:check --workspace=@commerce-os/api",
+    "db:migrate:prod": "npm run db:migrate:prod --workspace=@commerce-os/api",
+    "db:provision-role": "node scripts/db/provision-app-role.mjs",
     "db:seed": "npm run db:seed --workspace=@commerce-os/api",
     "db:migrate-legacy": "npm run db:migrate-legacy --workspace=@commerce-os/api",
-    "test": "npm run test --workspace=@commerce-os/shared && npm run test --workspace=@commerce-os/api && npm run test --workspace=@commerce-os/worker"
+    "ops:check-env": "node scripts/ops/validate-prod-env.mjs",
+    "ops:smoke": "node scripts/ops/smoke-test.mjs",
+    "test": "npm run test --workspace=@commerce-os/shared && npm run test --workspace=@commerce-os/api && npm run test --workspace=@commerce-os/worker && npm run test --workspace=@commerce-os/web",
+    "test:integration": "npm run test:integration --workspace=@commerce-os/api",
+    "test:all": "npm test && npm run test:integration"
   },
   "engines": {
     "node": ">=20.0.0"

@@ -14,7 +14,7 @@ import {
   Res,
   UnauthorizedException,
 } from "@nestjs/common";
-import { and, desc, eq, gt, inArray, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 import { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { SYSTEM_ROLE_DEFAULTS, normalizePermissions } from "@commerce-os/shared";
@@ -45,11 +45,14 @@ import { PublicRoute } from "../../common/decorators/permissions.decorator";
 import { SESSION_COOKIE_NAME } from "../../common/guards/auth-tenant.guard";
 
 const RegisterSchema = z.object({
-  name: z.string().trim().min(2).max(100),
-  email: z.string().trim().email().max(200),
-  password: z.string().min(10).max(128),
-  workspaceName: z.string().trim().min(2).max(120),
-  storeName: z.string().trim().min(2).max(120).optional(),
+  name: z.string().trim().min(2, "Name must be at least 2 characters.").max(100),
+  email: z.string().trim().email("Enter a valid email address.").max(200),
+  password: z.string().min(10, "Password must be at least 10 characters.").max(128),
+  workspaceName: z.string().trim().min(2, "Workspace name must be at least 2 characters.").max(120),
+  storeName: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().trim().min(2, "Store name must be at least 2 characters.").max(120).optional(),
+  ),
   currencyCode: z.string().trim().length(3).optional().default("USD"),
   countryCode: z.string().trim().length(2).optional().default("US"),
 });
@@ -110,7 +113,7 @@ export class AuthController {
     const isHttps =
       req.headers["x-forwarded-proto"] === "https" ||
       req.protocol === "https" ||
-      env.NODE_ENV === "production";
+      (env.NODE_ENV === "production" && env.APP_BASE_URL.startsWith("https://"));
     return {
       httpOnly: true,
       sameSite: "lax" as const,
@@ -153,7 +156,11 @@ export class AuthController {
     const passwordHash = await this.crypto.hashPasswordAsync(input.password);
 
     const result = await this.dbService.withPlatformScope(async (tx) => {
-      const existing = await tx.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
+      const existing = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(sql`lower(${users.email}) = ${email}`)
+        .limit(1);
       if (existing.length) {
         throw new ConflictException("An account with this email already exists.");
       }
@@ -208,10 +215,13 @@ export class AuthController {
       await tx.insert(subscriptions).values({
         workspaceId: workspace.id,
         planCode: "starter",
+        billingCycle: "monthly",
+        paymentMethod: "card",
         status: "trialing",
-        maxStores: 3,
-        maxMembers: 10,
-        maxMonthlyOrders: 5000,
+        maxStores: 2,
+        maxMembers: 5,
+        maxMonthlyOrders: 1500,
+        trialEndsAt: new Date(Date.now() + 14 * 86400 * 1000),
       });
 
       const [store] = await tx
@@ -341,7 +351,11 @@ export class AuthController {
     const env = getEnv();
 
     const result = await this.dbService.withPlatformScope(async (tx) => {
-      const [user] = await tx.select().from(users).where(eq(users.email, email)).limit(1);
+      const [user] = await tx
+        .select()
+        .from(users)
+        .where(sql`lower(${users.email}) = ${email}`)
+        .limit(1);
       if (!user || user.status !== "active") {
         throw new UnauthorizedException("Invalid email or password.");
       }
@@ -709,7 +723,11 @@ export class AuthController {
 
     const env = getEnv();
     await this.dbService.withPlatformScope(async (tx) => {
-      const [user] = await tx.select().from(users).where(eq(users.email, email)).limit(1);
+      const [user] = await tx
+        .select()
+        .from(users)
+        .where(sql`lower(${users.email}) = ${email}`)
+        .limit(1);
       if (!user || user.status !== "active") return;
 
       const { raw: resetToken, hash: tokenHash } = this.crypto.generateToken(32);

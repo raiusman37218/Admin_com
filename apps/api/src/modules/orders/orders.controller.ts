@@ -6,6 +6,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Optional,
   Param,
   Patch,
   Post,
@@ -58,6 +59,7 @@ import { CurrentTenant, TenantContext } from "../../common/decorators/current-te
 import { RequirePermissions } from "../../common/decorators/permissions.decorator";
 import { assertStoreAllowed, buildStoreScopeCondition } from "../../common/tenant-scope";
 import { computeCustomerMetrics, orderBelongsToCustomer } from "./crm-ops.controller";
+import { CodRiskShieldService } from "./cod-risk-shield.service";
 
 export const RETURN_TRANSITIONS: Record<string, string[]> = {
   "No return": ["No return", "Return requested", "Requested", "Exchange requested", "Refund requested"],
@@ -182,6 +184,7 @@ export class OrdersController {
     private readonly audit: AuditService,
     private readonly redis: RedisService,
     private readonly queues: QueuesService,
+    @Optional() private readonly codShield?: CodRiskShieldService,
   ) {}
 
   private async resolveStore(tx: TxDb, tenant: TenantContext, requestedStoreId?: string) {
@@ -313,6 +316,7 @@ export class OrdersController {
       created_at: o.createdAt,
       items: lineItems,
       order_items: lineItems,
+      jevCodShield: (paySnap.jevCodShield as Record<string, unknown> | undefined) || null,
       operation: ret
         ? {
             returnStatus: ret.returnStatus,
@@ -1109,6 +1113,9 @@ export class OrdersController {
       });
 
       const formatted = this.serializeOrder(order, insertedItems, null);
+      if (isCod && this.codShield) {
+        void this.codShield.scanAndPersistOrder(tenant.workspaceId, order.id).catch(() => {});
+      }
       return { success: true, orderRef: orderNumber, order, orderRecord: formatted };
     });
   }

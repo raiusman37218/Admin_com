@@ -24,10 +24,14 @@ import { DatabaseService } from "../../db";
 import {
   apiKeys,
   auditLogs,
+  courierAccounts,
+  crmAutomationRules,
   customers,
   financeAccounts,
   financeSettings,
   inventoryLocations,
+  loyaltyPrograms,
+  messagingAccounts,
   orders,
   products,
   productVariants,
@@ -41,6 +45,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "../../db/schema";
+import { computeOnboardingProgress } from "./onboarding-progress";
 import { CryptoService } from "../../common/crypto.service";
 import { AuditService } from "../../common/audit.service";
 import { QueuesService } from "../../common/queues.service";
@@ -49,9 +54,15 @@ import { RequirePermissions } from "../../common/decorators/permissions.decorato
 import { assertStoreAllowed, buildStoreScopeCondition } from "../../common/tenant-scope";
 
 const CreateWorkspaceSchema = z.object({
-  name: z.string().trim().min(2).max(120),
+  name: z.string().trim().min(2, "Workspace name must be at least 2 characters.").max(120),
+  storeName: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().trim().min(2, "Store name must be at least 2 characters.").max(120).optional(),
+  ),
   defaultCurrency: z.string().trim().length(3).default("USD"),
+  countryCode: z.string().trim().length(2).optional().default("US"),
   timezone: z.string().trim().max(64).default("UTC"),
+  activate: z.boolean().optional().default(false),
 });
 
 const CreateStoreSchema = z.object({
@@ -146,15 +157,26 @@ export class WorkspacesController {
         status: "active",
       });
 
-      await tx.insert(subscriptions).values({ workspaceId: ws.id });
+      await tx.insert(subscriptions).values({
+        workspaceId: ws.id,
+        planCode: "starter",
+        billingCycle: "monthly",
+        paymentMethod: "card",
+        status: "trialing",
+        maxStores: 2,
+        maxMembers: 5,
+        maxMonthlyOrders: 1500,
+        trialEndsAt: new Date(Date.now() + 14 * 86400 * 1000),
+      });
       const [store] = await tx
         .insert(stores)
         .values({
           workspaceId: ws.id,
-          name: `${input.name} Store`,
+          name: input.storeName || `${input.name} Store`,
           slug: "primary-store",
           platformType: "native",
           currencyCode: currency,
+          countryCode: input.countryCode.toUpperCase(),
         })
         .returning();
 
@@ -210,7 +232,17 @@ export class WorkspacesController {
         tx,
       );
 
-      return { success: true, workspace: ws, store };
+      if (input.activate && tenant.sessionId) {
+        await tx
+          .update(sessions)
+          .set({
+            activeWorkspaceId: ws.id,
+            activeStoreId: store.id,
+          })
+          .where(eq(sessions.id, tenant.sessionId));
+      }
+
+      return { success: true, activated: Boolean(input.activate && tenant.sessionId), workspace: ws, store };
     });
   }
 
@@ -1535,6 +1567,86 @@ export class WorkspacesController {
         products: matchedProducts,
         customers: matchedCustomers,
       };
+    });
+  }
+
+  /**
+   * Live Brand Launchpad Onboarding Progress across Products, Branding, Couriers,
+   * WhatsApp/SMS Automation, Loyalty/RMA, and First Order milestones.
+   */
+  @Get("workspaces/onboarding")
+  @RequirePermissions("dashboard:read")
+  async getOnboardingProgress(@CurrentTenant() tenant: TenantContext) {
+    return this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      const storeScopeOrders = buildStoreScopeCondition(orders.workspaceId, orders.storeId, tenant);
+      const storeScopeProducts = buildStoreScopeCondition(products.workspaceId, products.storeId, tenant);
+
+      const [
+        prodCountRows,
+        orderCountRows,
+        courierCountRows,
+        msgCountRows,
+        autoRuleCountRows,
+        loyaltyRows,
+        storeRows,
+      ] = await Promise.all([
+        tx.select({ c: sql<number>`count(*)::int` }).from(products).where(storeScopeProducts),
+        tx.select({ c: sql<number>`count(*)::int` }).from(orders).where(storeScopeOrders),
+        tx
+          .select({ c: sql<number>`count(*)::int` })
+          .from(courierAccounts)
+          .where(eq(courierAccounts.workspaceId, tenant.workspaceId)),
+        tx
+          .select({ c: sql<number>`count(*)::int` })
+          .from(messagingAccounts)
+          .where(eq(messagingAccounts.workspaceId, tenant.workspaceId)),
+        tx
+          .select({ c: sql<number>`count(*)::int` })
+          .from(crmAutomationRules)
+          .where(eq(crmAutomationRules.workspaceId, tenant.workspaceId)),
+        tx
+          .select({ id: loyaltyPrograms.id })
+          .from(loyaltyPrograms)
+          .where(eq(loyaltyPrograms.workspaceId, tenant.workspaceId))
+          .limit(1),
+        tx
+          .select({
+            id: stores.id,
+            slug: stores.slug,
+            domain: stores.domain,
+            logoUrl: stores.logoUrl,
+            settings: stores.settings,
+          })
+          .from(stores)
+          .where(
+            tenant.storeId
+              ? and(eq(stores.workspaceId, tenant.workspaceId), eq(stores.id, tenant.storeId))
+              : eq(stores.workspaceId, tenant.workspaceId),
+          )
+          .limit(1),
+      ]);
+
+      const activeStore = storeRows[0];
+      const branding = ((activeStore?.settings || {}) as Record<string, any>).branding || {};
+      const brandingConfigured = Boolean(
+        activeStore?.domain ||
+          activeStore?.logoUrl ||
+          branding.tagline ||
+          (branding.accentColor && String(branding.accentColor).toUpperCase() !== "#2447C5"),
+      );
+
+      const progress = computeOnboardingProgress({
+        productsCount: Number(prodCountRows[0]?.c || 0),
+        ordersCount: Number(orderCountRows[0]?.c || 0),
+        couriersCount: Number(courierCountRows[0]?.c || 0),
+        messagingReady:
+          Number(msgCountRows[0]?.c || 0) > 0 || Number(autoRuleCountRows[0]?.c || 0) > 0,
+        brandingConfigured,
+        loyaltyConfigured: loyaltyRows.length > 0,
+        storeSlug: activeStore?.slug || "",
+      });
+
+      return { success: true, ...progress };
     });
   }
 }

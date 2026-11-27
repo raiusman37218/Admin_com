@@ -45,6 +45,8 @@ test("computeCustomerMetrics recognizes courier-normalized delivery/return statu
     notes: "",
     ordersCount: 0,
     lifetimeValueMinor: 0,
+    storeCreditBalanceMinor: 0,
+    loyaltyPointsBalance: 0,
     currencyCode: "PKR",
     externalCustomerId: null,
     riskScore: 0,

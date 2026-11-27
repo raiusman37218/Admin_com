@@ -33,6 +33,8 @@ export const customers = pgTable(
     notes: text("notes").notNull().default(""),
     ordersCount: integer("orders_count").notNull().default(0),
     lifetimeValueMinor: bigint("lifetime_value_minor", { mode: "number" }).notNull().default(0),
+    storeCreditBalanceMinor: bigint("store_credit_balance_minor", { mode: "number" }).notNull().default(0),
+    loyaltyPointsBalance: integer("loyalty_points_balance").notNull().default(0),
     currencyCode: text("currency_code").notNull().default("USD"),
     externalCustomerId: text("external_customer_id"),
     riskScore: integer("risk_score").notNull().default(0),
@@ -446,4 +448,134 @@ export const savedViews = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("saved_views_ws_module_idx").on(t.workspaceId, t.module)],
+);
+
+export const discountCoupons = pgTable(
+  "discount_coupons",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    storeId: uuid("store_id")
+      .notNull()
+      .references(() => stores.id, { onDelete: "cascade" }),
+    code: text("code").notNull(),
+    title: text("title").notNull().default(""),
+    discountType: text("discount_type").notNull().default("percentage"), // percentage | fixed
+    discountValue: bigint("discount_value", { mode: "number" }).notNull().default(0), // 1..100 for percentage, minor units for fixed
+    minOrderMinor: bigint("min_order_minor", { mode: "number" }).notNull().default(0),
+    maxDiscountMinor: bigint("max_discount_minor", { mode: "number" }),
+    usageLimit: integer("usage_limit"),
+    usedCount: integer("used_count").notNull().default(0),
+    isActive: boolean("is_active").notNull().default(true),
+    startsAt: timestamp("starts_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("discount_coupons_store_code_uniq").on(t.storeId, t.code),
+    index("discount_coupons_ws_store_idx").on(t.workspaceId, t.storeId, t.isActive),
+  ],
+);
+
+export const checkoutLinks = pgTable(
+  "checkout_links",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    storeId: uuid("store_id")
+      .notNull()
+      .references(() => stores.id, { onDelete: "cascade" }),
+    token: text("token").notNull(),
+    title: text("title").notNull().default("Express Order Link"),
+    items: jsonb("items")
+      .$type<
+        Array<{
+          productId?: string | null;
+          variantId?: string | null;
+          title: string;
+          sku?: string;
+          variantLabel?: string;
+          quantity: number;
+          unitPriceMinor: number;
+          imageUrl?: string | null;
+        }>
+      >()
+      .notNull()
+      .default([]),
+    couponCode: text("coupon_code"),
+    shippingMinor: bigint("shipping_minor", { mode: "number" }).notNull().default(0),
+    currencyCode: text("currency_code").notNull().default("USD"),
+    paymentMethods: jsonb("payment_methods").$type<string[]>().notNull().default(["cod", "bank_transfer", "card"]),
+    customerName: text("customer_name").notNull().default(""),
+    customerPhone: text("customer_phone").notNull().default(""),
+    customerEmail: text("customer_email").notNull().default(""),
+    customerCity: text("customer_city").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    status: text("status").notNull().default("active"), // active | completed | expired | disabled
+    orderId: uuid("order_id").references(() => orders.id, { onDelete: "set null" }),
+    maxUses: integer("max_uses").notNull().default(1),
+    usedCount: integer("used_count").notNull().default(0),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("checkout_links_token_uniq").on(t.token),
+    index("checkout_links_ws_store_idx").on(t.workspaceId, t.storeId, t.createdAt),
+  ],
+);
+
+export const loyaltyPrograms = pgTable(
+  "loyalty_programs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    enabled: boolean("enabled").notNull().default(true),
+    pointsPerUnit: integer("points_per_unit").notNull().default(1),
+    spendUnitMinor: bigint("spend_unit_minor", { mode: "number" }).notNull().default(10000), // e.g. 100.00 spent earns pointsPerUnit
+    pointValueMinor: bigint("point_value_minor", { mode: "number" }).notNull().default(100), // e.g. 1 point = 1.00 store credit
+    minRedeemPoints: integer("min_redeem_points").notNull().default(50),
+    returnWindowDays: integer("return_window_days").notNull().default(14),
+    allowSelfServiceReturns: boolean("allow_self_service_returns").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("loyalty_programs_ws_uniq").on(t.workspaceId)],
+);
+
+export const storeCreditTransactions = pgTable(
+  "store_credit_transactions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    storeId: uuid("store_id").references(() => stores.id, { onDelete: "set null" }),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "cascade" }),
+    orderId: uuid("order_id").references(() => orders.id, { onDelete: "set null" }),
+    returnId: uuid("return_id").references(() => orderReturns.id, { onDelete: "set null" }),
+    kind: text("kind").notNull().default("credit_issued"), // credit_issued | credit_redeemed | rma_credit | points_earned | points_redeemed | points_converted | adjustment
+    amountMinor: bigint("amount_minor", { mode: "number" }).notNull().default(0),
+    pointsDelta: integer("points_delta").notNull().default(0),
+    balanceAfterMinor: bigint("balance_after_minor", { mode: "number" }).notNull().default(0),
+    pointsAfter: integer("points_after").notNull().default(0),
+    currencyCode: text("currency_code").notNull().default("USD"),
+    reason: text("reason").notNull().default(""),
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("store_credit_tx_ws_created_idx").on(t.workspaceId, t.createdAt),
+    index("store_credit_tx_customer_idx").on(t.customerId, t.createdAt),
+  ],
 );

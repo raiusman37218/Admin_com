@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle, Archive, ArrowDown, ArrowLeft, BarChart3, Calendar, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronUp,
   Clock, Copy, CreditCard, ExternalLink, Eye, FileText, Loader2, MapPin, MessageSquare, Package, Phone, Plus, Printer,
-  ReceiptText, RefreshCw, RotateCcw, Save, Scissors, Search, ShoppingBag, Tags, Trash2, TrendingUp, Truck, UploadCloud,
+  ReceiptText, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldAlert, ShoppingBag, Sparkles, Tags, Trash2, TrendingUp, Truck, UploadCloud,
   User, Warehouse, X, XCircle
 } from "lucide-react";
 import { getAllowedNextStatuses, ORDER_STATUS_LABELS, normalizeOrderStatus } from "@commerce-os/shared";
@@ -697,7 +697,7 @@ export default function OrdersWorkspace({ rows, products, pagination, canExport,
   }, {})).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([label, value], index) => ({
     label,
     value,
-    color: ["#1d6840", "#4777a8", "#c78b2b", "#8d2449", "#6c7b43", "#7d5ba6"][index] || "#1d6840",
+    color: ["#2447c5", "#4777a8", "#c78b2b", "#8d2449", "#6c7b43", "#7d5ba6"][index] || "#2447c5",
   }));
 
   function updateLocalOrder(orderId, changes) {
@@ -998,7 +998,7 @@ export default function OrdersWorkspace({ rows, products, pagination, canExport,
       <div className="shopifyOrdersHeader">
         <div className="shopifyOrdersHeaderLeft">
           <h1>Orders</h1>
-          <p>Track customer orders, manage PostEx shipments, and verify payments.</p>
+          <p>Manage customer orders, multi-courier shipments, and payment verification.</p>
         </div>
         <div className="shopifyOrdersHeaderActions">
           <button
@@ -1056,65 +1056,44 @@ export default function OrdersWorkspace({ rows, products, pagination, canExport,
 
       {!showSkeleton && (connected || allRows.length > 0) && (
         <>
-          {/* Executive KPI Summary Ribbon */}
-          <div className="shopifyKpiGrid">
-            <div className="shopifyKpiCard">
-              <div className="shopifyKpiTop">
-                <span className="shopifyKpiLabel">Total Orders</span>
-                <span className="shopifyKpiIconBadge shopifyKpiTotal">
-                  <Package size={17} />
-                </span>
-              </div>
-              <div className="shopifyKpiValue">{allRows.length}</div>
-              <span className="shopifyKpiSub">Store lifetime volume</span>
+          {/* Minimalist Unified Metric Strip */}
+          <div className="wsMetricStrip wsMetricCols4">
+            <div className="wsMetricCell">
+              <span className="wsMetricLabel">Total Orders</span>
+              <strong className="wsMetricValue">{allRows.length}</strong>
+              <span className="wsMetricSub">Store lifetime volume</span>
             </div>
 
             <div
-              className="shopifyKpiCard"
-              style={{ cursor: pendingVerificationCount > 0 ? "pointer" : "default" }}
+              className={`wsMetricCell ${pendingVerificationCount > 0 ? "isClickable" : ""}`}
               onClick={() => {
                 if (pendingVerificationCount > 0) setActiveTab("Needs Verification");
               }}
-              title={pendingVerificationCount > 0 ? "Click to view orders awaiting payment verification" : undefined}
+              title={pendingVerificationCount > 0 ? "View orders awaiting payment verification" : undefined}
             >
-              <div className="shopifyKpiTop">
-                <span className="shopifyKpiLabel">Needs Action</span>
-                <span className="shopifyKpiIconBadge shopifyKpiPending">
-                  <Clock size={17} />
-                </span>
-              </div>
-              <div className={`shopifyKpiValue ${(unfulfilledCount > 0 || pendingVerificationCount > 0) ? "shopifyKpiAlert" : ""}`}>
+              <span className="wsMetricLabel">Needs Action</span>
+              <strong className={`wsMetricValue ${(unfulfilledCount > 0 || pendingVerificationCount > 0) ? "isAlert" : ""}`}>
                 {unfulfilledCount} unbooked{pendingVerificationCount > 0 ? ` · ${pendingVerificationCount} verify` : ""}
-              </div>
-              <span className="shopifyKpiSub">
+              </strong>
+              <span className="wsMetricSub">
                 {pendingVerificationCount > 0
                   ? `${pendingVerificationCount} payment${pendingVerificationCount === 1 ? "" : "s"} need verification`
-                  : "Unfulfilled / Unbooked"}
+                  : "Ready for dispatch"}
               </span>
             </div>
 
-            <div className="shopifyKpiCard">
-              <div className="shopifyKpiTop">
-                <span className="shopifyKpiLabel">In Transit</span>
-                <span className="shopifyKpiIconBadge shopifyKpiTransit">
-                  <Truck size={17} />
-                </span>
-              </div>
-              <div className="shopifyKpiValue">{inTransitCount}</div>
-              <span className="shopifyKpiSub">With PostEx courier</span>
+            <div className="wsMetricCell">
+              <span className="wsMetricLabel">In Transit</span>
+              <strong className="wsMetricValue">{inTransitCount}</strong>
+              <span className="wsMetricSub">In courier transit</span>
             </div>
 
-            <div className="shopifyKpiCard">
-              <div className="shopifyKpiTop">
-                <span className="shopifyKpiLabel">Revenue &amp; Advances</span>
-                <span className="shopifyKpiIconBadge shopifyKpiDelivered">
-                  <TrendingUp size={17} />
-                </span>
-              </div>
-              <div className="shopifyKpiValue shopifyKpiSuccess">
+            <div className="wsMetricCell">
+              <span className="wsMetricLabel">Delivered &amp; Verified</span>
+              <strong className="wsMetricValue isAccent">
                 {getCurrencySymbol()}{Math.round(deliveredRevenue + verifiedAdvanceTotal).toLocaleString()}
-              </div>
-              <span className="shopifyKpiSub">
+              </strong>
+              <span className="wsMetricSub">
                 Delivered {getCurrencySymbol()}{Math.round(deliveredRevenue).toLocaleString()}
                 {verifiedAdvanceTotal > 0 ? ` · Adv ${getCurrencySymbol()}${Math.round(verifiedAdvanceTotal).toLocaleString()}` : ""}
               </span>
@@ -1129,9 +1108,9 @@ export default function OrdersWorkspace({ rows, products, pagination, canExport,
           )}
 
           {bulkFeedback && (
-            <div style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", padding: "8px 14px", borderRadius: "8px", fontSize: "12.5px", fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+            <div style={{ background: "#eef2ff", border: "1px solid #ccd7ff", color: "#1c39a3", padding: "9px 14px", borderRadius: "9px", fontSize: "12.5px", fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
               <span>{bulkFeedback}</span>
-              <button type="button" onClick={() => setBulkFeedback("")} style={{ border: "none", background: "transparent", cursor: "pointer", color: "#166534" }}><X size={14} /></button>
+              <button type="button" onClick={() => setBulkFeedback("")} style={{ border: "none", background: "transparent", cursor: "pointer", color: "#1c39a3" }}><X size={14} /></button>
             </div>
           )}
 
@@ -1176,26 +1155,20 @@ export default function OrdersWorkspace({ rows, products, pagination, canExport,
               </div>
             )}
 
-            {/* Saved Views Strip */}
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", padding: "8px 16px 0", borderBottom: "1px solid #f1f5f3", paddingBottom: "8px" }}>
-              <span style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase" }}>Saved Views:</span>
-              {savedViews.map((v) => (
-                <span key={v.id} style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f0f5f1", border: "1px solid #d5e2d8", borderRadius: "999px", padding: "2px 9px", fontSize: "11.5px", fontWeight: 600 }}>
-                  <button type="button" onClick={() => applySavedView(v)} style={{ border: "none", background: "transparent", cursor: "pointer", color: "#16452c", fontWeight: 600, padding: 0 }}>{v.name}</button>
-                  <button type="button" onClick={() => deleteSavedView(v.id)} title="Remove saved view" style={{ border: "none", background: "transparent", cursor: "pointer", color: "#64748b", padding: 0, display: "inline-flex" }}><X size={11} /></button>
-                </span>
-              ))}
-              <button
-                type="button"
-                onClick={saveCurrentView}
-                disabled={savingView}
-                style={{ fontSize: "11.5px", fontWeight: 600, padding: "3px 10px", borderRadius: "999px", border: "1px dashed #94a3b8", background: "#fff", color: "#334155", cursor: "pointer" }}
-              >
-                + Save Current View
-              </button>
-            </div>
+            {/* Saved Views Strip (only shown when user has saved custom views) */}
+            {savedViews.length > 0 && (
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", padding: "8px 14px", borderBottom: "1px solid #edf0f7", background: "#fafbfe" }}>
+                <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#6b7488", textTransform: "uppercase", letterSpacing: "0.05em" }}>Views</span>
+                {savedViews.map((v) => (
+                  <span key={v.id} style={{ display: "inline-flex", alignItems: "center", gap: "5px", background: "#eef2ff", border: "1px solid #dbe4ff", borderRadius: "999px", padding: "2px 9px", fontSize: "11.5px", fontWeight: 600 }}>
+                    <button type="button" onClick={() => applySavedView(v)} style={{ border: "none", background: "transparent", cursor: "pointer", color: "#2447c5", fontWeight: 600, padding: 0 }}>{v.name}</button>
+                    <button type="button" onClick={() => deleteSavedView(v.id)} title="Remove saved view" style={{ border: "none", background: "transparent", cursor: "pointer", color: "#6b7488", padding: 0, display: "inline-flex" }}><X size={11} /></button>
+                  </span>
+                ))}
+              </div>
+            )}
 
-            {/* Shopify Filter Tabs */}
+            {/* Clean Segmented Filter Tabs */}
             <div className="shopifyTabsWrap" role="tablist">
               {orderStatusCounts.map((category) => {
                 const isActive = activeTab === category.label;
@@ -1214,19 +1187,28 @@ export default function OrdersWorkspace({ rows, products, pagination, canExport,
                   </button>
                 );
               })}
+              <button
+                type="button"
+                onClick={saveCurrentView}
+                disabled={savingView}
+                title="Save current filters as a reusable view"
+                style={{ marginLeft: "auto", fontSize: "12px", fontWeight: 600, padding: "5px 10px", borderRadius: "7px", border: "1px dashed #cbd3e3", background: "transparent", color: "#5b6478", cursor: "pointer" }}
+              >
+                + Save view
+              </button>
             </div>
 
             {/* Orders Toolbar */}
             <div className="shopifyOrdersToolbar">
               <div className="shopifySearchWrap">
-                <Search size={15} color="#68796e" />
+                <Search size={14} color="#6b7488" />
                 <input
                   value={orderSearch}
                   onChange={(event) => setOrderSearch(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") triggerServerFilters({ search: event.currentTarget.value });
                   }}
-                  placeholder="Filter orders by #, customer, phone, city, tracking (Enter = server search)..."
+                  placeholder="Search by order #, customer, phone, city, or AWB..."
                   aria-label="Filter orders"
                 />
                 {orderSearch && (
@@ -1238,19 +1220,19 @@ export default function OrdersWorkspace({ rows, products, pagination, canExport,
                 <select
                   value={sourceFilter}
                   onChange={(e) => { setSourceFilter(e.target.value); triggerServerFilters({ source: e.target.value }); }}
-                  style={{ padding: "5px 9px", borderRadius: "6px", border: "1px solid #d4e0d6", fontSize: "12px", background: "#fff" }}
+                  style={{ padding: "5px 9px", borderRadius: "7px", border: "1px solid #d4d9e6", fontSize: "12px", background: "#fff", color: "#2d3444" }}
                   aria-label="Filter by source"
                 >
                   <option value="">All Channels</option>
-                  <option value="storefront">Storefront</option>
+                  <option value="storefront">Hosted Storefront</option>
+                  <option value="checkout_link">1-Click Checkout Link</option>
                   <option value="manual">Manual / Custom</option>
-                  <option value="shopify">Shopify</option>
-                  <option value="woocommerce">WooCommerce</option>
+                  <option value="exchange">Exchange</option>
                 </select>
                 <select
                   value={paymentFilter}
                   onChange={(e) => { setPaymentFilter(e.target.value); triggerServerFilters({ paymentStatus: e.target.value }); }}
-                  style={{ padding: "5px 9px", borderRadius: "6px", border: "1px solid #d4e0d6", fontSize: "12px", background: "#fff" }}
+                  style={{ padding: "5px 9px", borderRadius: "6px", border: "1px solid #d1d6e2", fontSize: "12px", background: "#fff" }}
                   aria-label="Filter by payment status"
                 >
                   <option value="">All Payments</option>
@@ -1590,7 +1572,7 @@ function DraftOrderDialog({ products = [], onClose, onCreate, saving = false }) 
       .then((response) => response.json().then((result) => ({ ok: response.ok, result })))
       .then(({ ok, result }) => {
         if (!active) return;
-        if (!ok) throw new Error(result.error || "Unable to load courier cities.");
+        if (!ok) throw new Error(extractApiError(result, "Unable to load courier cities."));
         setPostexCities(result.cities || []);
         setCitiesError("");
       })
@@ -2250,7 +2232,34 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
   }
 
   const rawPhoneDigits = String(order.phone || "").replace(/\D/g, "");
-  const waPhone = rawPhoneDigits.startsWith("0") ? `92${rawPhoneDigits.slice(1)}` : rawPhoneDigits.startsWith("92") ? rawPhoneDigits : `92${rawPhoneDigits}`;
+  const waPhone = whatsappNumber(order.phone);
+
+  const [jevCodShield, setJevCodShield] = useState(() => order.jevCodShield || order.raw?.jevCodShield || null);
+  const [jevCodScanning, setJevCodScanning] = useState(false);
+
+  useEffect(() => {
+    setJevCodShield(order.jevCodShield || order.raw?.jevCodShield || null);
+  }, [order.rawId, order.jevCodShield, order.raw]);
+
+  async function handleRunJevCodScan() {
+    if (!order.rawId || jevCodScanning) return;
+    setJevCodScanning(true);
+    setSaveError("");
+    try {
+      const res = await apiFetch(`/api/v1/cod/${order.rawId}/ai-scan`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error?.message || data?.message || "Unable to scan COD risk with Jev AI.");
+      setJevCodShield(data);
+      if (data.ok) {
+        order.jevCodShield = data;
+        if (order.raw) order.raw.jevCodShield = data;
+      }
+    } catch (err) {
+      setSaveError(err.message || "Jev AI COD risk scan failed.");
+    } finally {
+      setJevCodScanning(false);
+    }
+  }
 
   async function resyncOrderMetaPurchase() {
     if (resyncingCapi || saving) return;
@@ -2268,9 +2277,9 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
           orderData: order,
         }),
       });
-      const result = await response.json();
+      const result = await response.json().catch(() => ({}));
       if (!response.ok || result.success === false) {
-        throw new Error(result.error || result.capiResult?.error || "Meta CAPI dispatch was not accepted.");
+        throw new Error(extractApiError(result, extractApiError(result.capiResult, "Meta CAPI dispatch was not accepted.")));
       }
       setSaveMessage(`✅ Meta Purchase event dispatched successfully for order ${orderRef}!`);
     } catch (err) {
@@ -2397,8 +2406,8 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
           items,
         }),
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Unable to book PostEx order.");
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(extractApiError(result, "Unable to book PostEx order."));
       const trackingNumber = result.trackingNumber || result.tracking;
       setTracking(trackingNumber);
       setOrderStage(result.courierStatus || "booked");
@@ -2474,8 +2483,8 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ orderId: order.rawId || order.raw?.id || order.id }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not check PostEx status");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Could not check PostEx status."));
       if (data.rawStatus) {
         setOrderStage(data.rawStatus);
         setSaveMessage(`✅ Live PostEx status: ${data.rawStatus}`);
@@ -2524,9 +2533,9 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
     const slip = window.open("", "_blank", "width=760,height=900");
     if (!slip) return;
     slip.document.write(`<!doctype html><html><head><title>${escapePrintText(title)} ${escapePrintText(order.id)}</title><style>
-      body{font-family:Arial,sans-serif;margin:0;color:#173d29;background:#fff}
+      body{font-family:Arial,sans-serif;margin:0;color:#2447c5;background:#fff}
       main{padding:32px}
-      header{display:flex;justify-content:space-between;gap:24px;border-bottom:2px solid #173d29;padding-bottom:18px;margin-bottom:22px}
+      header{display:flex;justify-content:space-between;gap:24px;border-bottom:2px solid #2447c5;padding-bottom:18px;margin-bottom:22px}
       h1{margin:0;font-size:28px;letter-spacing:.02em}
       p{margin:4px 0;color:#59675d;line-height:1.45}
       .box{border:1px solid #dfe7df;border-radius:10px;padding:16px;margin:14px 0}
@@ -2573,7 +2582,9 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
   const isCancelled = rawStatusLower.includes("cancel") || rawStatusLower.includes("void");
   const isOutForDelivery = rawStatusLower.includes("out for delivery") || rawStatusLower.includes("attempt");
   const isInTransit = rawStatusLower.includes("transit") || rawStatusLower.includes("warehouse") || rawStatusLower.includes("transfer") || rawStatusLower.includes("rider");
-  const isBooked = Boolean(tracking && !tracking.startsWith("MANUAL-")) || rawStatusLower.includes("book");
+  const isBooked =
+    Boolean(tracking && !String(tracking).startsWith("MANUAL-")) ||
+    (rawStatusLower.includes("book") && !rawStatusLower.includes("unbook"));
   const isPacking = fulfillmentStatus === "Packing" || rawStatusLower.includes("pack");
   const isConfirmed = order.confirmationStatus === "Confirmed" || paymentStatus === "Payment Verified" || paymentStatus === "Paid";
 
@@ -2718,305 +2729,169 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
       }}
     >
       <div className="shopifyOrderModalContainer">
-        {/* Shopify Sticky Top Bar */}
-        <header className="shopifyOrderTopBar">
-          <div className="shopifyOrderTopLeft">
-            <button
-              type="button"
-              className="shopifyBackBtn"
-              onClick={onClose}
-              title="Back to orders list"
-              aria-label="Back to orders"
-            >
-              <ChevronLeft size={18} />
-            </button>
-            <div className="shopifyOrderTopInfo">
-              <div className="shopifyOrderTopTitleRow">
-                <h2 className="shopifyOrderTopTitle">Order {order.id}</h2>
-                <button
-                  type="button"
-                  className="shopifyOrderCopyBtn"
-                  onClick={copyOrderNumberToClipboard}
-                  title="Copy order number"
-                >
-                  <Copy size={11} />
-                  <span>{copiedOrderNumber ? "Copied" : "Copy"}</span>
-                </button>
-                {/* Payment pill */}
-                {paymentStatus === "Paid" || (isPaymentPaidOrVerified && advNum >= calculatedOrderTotal && calculatedOrderTotal > 0) ? (
-                  <span className="shopifyPill paid"><span className="pillDot" /> 100% Prepaid</span>
-                ) : isPaymentPaidOrVerified && advNum > 0 ? (
-                  <span className="shopifyPill partially_paid"><span className="pillDot" /> Adv Verified ({getCurrencySymbol()}{advNum.toLocaleString()})</span>
-                ) : isPaymentRejected ? (
-                  <span className="shopifyPill returned"><span className="pillDot" /> Payment Rejected</span>
-                ) : isPaymentProofSubmitted || (advNum > 0 && !isPaymentPaidOrVerified) ? (
-                  <span className="shopifyPill pending" style={{ background: "#fffbeb", color: "#b45309", borderColor: "#fde68a" }}>
-                    <span className="pillDot" style={{ background: "#d97706" }} /> Adv Pending ({getCurrencySymbol()}{advNum.toLocaleString()})
-                  </span>
-                ) : isDelivered ? (
-                  <span className="shopifyPill paid"><span className="pillDot" /> COD Collected</span>
-                ) : (
-                  <span className="shopifyPill pending"><span className="pillDot" /> COD Pending</span>
-                )}
-                {/* Fulfillment pill */}
-                {isDelivered ? (
-                  <span className="shopifyPill delivered"><span className="pillDot" /> Delivered</span>
-                ) : isReturned ? (
-                  <span className="shopifyPill returned"><span className="pillDot" /> Returned</span>
-                ) : isCancelled ? (
-                  <span className="shopifyPill" style={{ background: "#f1f5f9", color: "#475569", borderColor: "#cbd5e1" }}><span className="pillDot" style={{ background: "#64748b" }} /> Cancelled</span>
-                ) : isOutForDelivery || isInTransit ? (
-                  <span className="shopifyPill in_transit"><span className="pillDot" /> In transit</span>
-                ) : isBooked ? (
-                  <span className="shopifyPill in_transit"><span className="pillDot" /> Booked with Carrier</span>
-                ) : isPacking ? (
-                  <span className="shopifyPill pending" style={{ background: "#fffbeb", color: "#b45309", borderColor: "#fde68a" }}><span className="pillDot" style={{ background: "#d97706" }} /> Packing &amp; Prep</span>
-                ) : (
-                  <span className="shopifyPill unfulfilled"><span className="pillDot" /> Unfulfilled</span>
-                )}
-              </div>
-              <div className="shopifyOrderTopSub" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "12px" }}>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                  <Calendar size={12} color="#6b7280" /> {order.date}
-                </span>
-                <span style={{ color: "#d1d5db" }}>•</span>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                  <User size={12} color="#6b7280" /> {order.customer || "Guest Customer"}
-                </span>
-                <span style={{ color: "#d1d5db" }}>•</span>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                  <MapPin size={12} color="#6b7280" /> {order.city || "—"}
-                </span>
-                <span style={{ color: "#d1d5db" }}>•</span>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f3f4f6", padding: "1px 7px", borderRadius: "4px", fontSize: "11px", fontWeight: 600, color: "#374151" }}>
-                  {orderSourceBadge(order.source).label}
-                </span>
+        {/* Clean Sticky Shopify-Style Top Bar */}
+        <header className="shopifyOrderTopBar wsOrderViewHeader">
+          <div className="wsOrderViewHeaderInner">
+            <div className="shopifyOrderTopLeft">
+              <button
+                type="button"
+                className="shopifyBackBtn"
+                onClick={onClose}
+                title="Back to orders"
+                aria-label="Back to orders"
+              >
+                <ChevronLeft size={17} />
+              </button>
+              <div className="shopifyOrderTopInfo">
+                <div className="shopifyOrderTopTitleRow">
+                  <h2 className="shopifyOrderTopTitle">{order.id}</h2>
+                  <button
+                    type="button"
+                    className="wsOrderCopyChip"
+                    onClick={copyOrderNumberToClipboard}
+                    title="Copy order number"
+                  >
+                    <Copy size={11} />
+                    <span>{copiedOrderNumber ? "Copied" : "Copy"}</span>
+                  </button>
+                  {/* Calm Payment Pill */}
+                  {paymentStatus === "Paid" || (isPaymentPaidOrVerified && advNum >= calculatedOrderTotal && calculatedOrderTotal > 0) ? (
+                    <span className="wsStatusPill isPaid"><span className="wsStatusDot" /> Paid</span>
+                  ) : isPaymentPaidOrVerified && advNum > 0 ? (
+                    <span className="wsStatusPill isInfo"><span className="wsStatusDot" /> Partial · {getCurrencySymbol()}{advNum.toLocaleString()}</span>
+                  ) : isPaymentRejected ? (
+                    <span className="wsStatusPill isDanger"><span className="wsStatusDot" /> Payment rejected</span>
+                  ) : isPaymentProofSubmitted || (advNum > 0 && !isPaymentPaidOrVerified) ? (
+                    <span className="wsStatusPill isWarn"><span className="wsStatusDot" /> Advance pending</span>
+                  ) : isDelivered ? (
+                    <span className="wsStatusPill isPaid"><span className="wsStatusDot" /> COD collected</span>
+                  ) : (
+                    <span className="wsStatusPill isNeutral"><span className="wsStatusDot" /> COD pending</span>
+                  )}
+                  {/* Calm Fulfillment Pill */}
+                  {isDelivered ? (
+                    <span className="wsStatusPill isPaid"><span className="wsStatusDot" /> Fulfilled</span>
+                  ) : isReturned ? (
+                    <span className="wsStatusPill isDanger"><span className="wsStatusDot" /> Returned</span>
+                  ) : isCancelled ? (
+                    <span className="wsStatusPill isNeutral"><span className="wsStatusDot" /> Cancelled</span>
+                  ) : isOutForDelivery || isInTransit ? (
+                    <span className="wsStatusPill isInfo"><span className="wsStatusDot" /> In transit</span>
+                  ) : isBooked ? (
+                    <span className="wsStatusPill isInfo"><span className="wsStatusDot" /> Booked</span>
+                  ) : isPacking ? (
+                    <span className="wsStatusPill isWarn"><span className="wsStatusDot" /> Packing</span>
+                  ) : (
+                    <span className="wsStatusPill isWarn"><span className="wsStatusDot" /> Unfulfilled</span>
+                  )}
+                </div>
+                <div className="wsOrderTopMeta">
+                  <span>{order.date}</span>
+                  <span>·</span>
+                  <span>{order.customer || "Guest Customer"}</span>
+                  {order.city && (
+                    <>
+                      <span>·</span>
+                      <span>{order.city}</span>
+                    </>
+                  )}
+                  <span>·</span>
+                  <span>{orderSourceBadge(order.source).label}</span>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="shopifyOrderTopRight">
-            {/* Print Document Group */}
-            <div className="shopifyButtonGroup">
-              <button
-                type="button"
-                onClick={printInvoice}
-                title="Print Customer Invoice Receipt"
-              >
-                <Printer size={13} />
-                <span>Invoice</span>
-              </button>
-              <button
-                type="button"
-                onClick={printPackingSlip}
-                title="Print Warehouse Packing Slip"
-              >
-                <Package size={13} />
-                <span>Packing slip</span>
-              </button>
-              {onDuplicate && (
-                <button
-                  type="button"
-                  onClick={handleDuplicateCurrent}
-                  disabled={duplicating || saving}
-                  title="Duplicate this order as a new Draft order"
-                >
-                  <Copy size={13} />
-                  <span>{duplicating ? "Cloning..." : "Duplicate"}</span>
+            <div className="shopifyOrderTopRight">
+              <div className="wsOrderActionGroup">
+                <button type="button" className="shopifyRowBtn" onClick={printInvoice} title="Print invoice">
+                  <Printer size={13} />
+                  <span>Invoice</span>
                 </button>
-              )}
-            </div>
+                <button type="button" className="shopifyRowBtn" onClick={printPackingSlip} title="Print packing slip">
+                  <Package size={13} />
+                  <span>Slip</span>
+                </button>
+                {onDuplicate && (
+                  <button
+                    type="button"
+                    className="shopifyRowBtn"
+                    onClick={handleDuplicateCurrent}
+                    disabled={duplicating || saving}
+                    title="Duplicate as draft"
+                  >
+                    <Copy size={13} />
+                    <span>{duplicating ? "Cloning..." : "Duplicate"}</span>
+                  </button>
+                )}
+                {onDelete && (
+                  <button
+                    type="button"
+                    className="shopifyRowBtn danger"
+                    onClick={() => onDelete(order)}
+                    title={
+                      String(order.status || order.raw?.status || "").trim().toLowerCase() === "draft"
+                        ? "Delete draft order"
+                        : "Cancel and archive order"
+                    }
+                  >
+                    {String(order.status || order.raw?.status || "").trim().toLowerCase() === "draft" ? (
+                      <Trash2 size={13} />
+                    ) : (
+                      <XCircle size={13} />
+                    )}
+                  </button>
+                )}
+              </div>
 
-            {onDelete && (
               <button
                 type="button"
-                className="shopifyBtnTertiaryDanger"
-                onClick={() => onDelete(order)}
-                title={
-                  String(order.status || order.raw?.status || "").trim().toLowerCase() === "draft"
-                    ? "Delete draft order permanently"
-                    : "Cancel and archive this order"
-                }
+                className="shopifyBtnPrimary"
+                onClick={() => saveChanges()}
+                disabled={saving}
+                style={{ height: "34px", padding: "0 16px", display: "inline-flex", alignItems: "center", gap: "6px" }}
               >
-                {String(order.status || order.raw?.status || "").trim().toLowerCase() === "draft" ? (
-                  <>
-                    <Trash2 size={13} />
-                    <span>Delete Draft</span>
-                  </>
-                ) : (
-                  <>
-                    <XCircle size={13} />
-                    <span>Cancel &amp; Archive</span>
-                  </>
-                )}
+                {saving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                <span>{saving ? "Saving..." : "Save"}</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              className="shopifyBtnPrimary"
-              onClick={() => saveChanges()}
-              disabled={saving}
-              style={{ padding: "8px 18px", fontSize: "13px", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "6px" }}
-            >
-              {saving ? (
-                <>
-                  <Loader2 size={15} className="animate-spin" />
-                  <span>Saving...</span>
-                </>
-              ) : (
-                <>
-                  <Check size={14} />
-                  <span>Save Changes</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className="shopifyBackBtn"
-              onClick={onClose}
-              title="Close"
-              aria-label="Close"
-            >
-              <X size={18} />
-            </button>
+              <button
+                type="button"
+                className="shopifyBackBtn"
+                onClick={onClose}
+                title="Close"
+                aria-label="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
           </div>
         </header>
 
-        {/* Alerts & Messages */}
-        <div style={{ maxWidth: "1140px", width: "100%", margin: "16px auto 0", padding: "0 20px" }}>
+        {/* Quiet Inline Alerts (only shown when relevant — zero bulky stepper!) */}
+        <div className="wsOrderViewAlerts">
           {saveError && (
-            <div style={{ background: "#fef2f2", border: "1.5px solid #fca5a5", color: "#991b1b", padding: "10px 16px", borderRadius: "8px", fontSize: "13px", fontWeight: 600, marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px" }}>
-              <span>⚠️</span> {saveError}
+            <div className="adminErrorBanner" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <AlertCircle size={15} /> {saveError}
             </div>
           )}
           {saveMessage && (
-            <div style={{ background: "#f0fdf4", border: "1.5px solid #86efac", color: "#166534", padding: "10px 16px", borderRadius: "8px", fontSize: "13px", fontWeight: 600, marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px" }}>
-              <span>✅</span> {saveMessage}
+            <div className="wsNoticeBanner" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <CheckCircle2 size={15} /> {saveMessage}
             </div>
           )}
           {unsavedTotalChange && (
-            <div style={{ background: "#eff6ff", border: "1.5px solid #93c5fd", color: "#1e40af", padding: "10px 16px", borderRadius: "8px", fontSize: "13px", fontWeight: 600, marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px" }}>
-              <span>ℹ️</span> Edits pending: Subtotal or advance modified. Press <b>Save Changes</b> in the top bar to persist.
+            <div className="wsNoticeBanner" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+              <span>Order totals modified — click <b>Save</b> in the top right to persist changes.</span>
+              <button type="button" className="shopifyBtnPrimary" style={{ height: "28px", padding: "0 12px" }} onClick={() => saveChanges()} disabled={saving}>
+                Save now
+              </button>
             </div>
           )}
           {savedMoney.codMismatch && (
-            <div style={{ background: "#fffbeb", border: "1.5px solid #fcd34d", color: "#92400e", padding: "10px 16px", borderRadius: "8px", fontSize: "13px", fontWeight: 600, marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px" }}>
-              <span>⚠️</span> PostEx booking COD mismatch: PostEx is set to collect {getCurrencySymbol()}{savedMoney.bookedCod?.toLocaleString()}. Due amount is {getCurrencySymbol()}{savedMoney.cod?.toLocaleString()}.
+            <div style={{ background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", padding: "10px 14px", borderRadius: "10px", fontSize: "12.5px", fontWeight: 600, display: "flex", alignItems: "center", gap: "8px" }}>
+              <AlertCircle size={15} /> Carrier COD amount ({getCurrencySymbol()}{savedMoney.bookedCod?.toLocaleString()}) differs from current balance due ({getCurrencySymbol()}{savedMoney.cod?.toLocaleString()}).
             </div>
           )}
-
-          {/* Visual 5-Step Order Stepper & Smart Next Action Hub */}
-          <div className="shopifyOrderStepperCard">
-            {/* Visual Stepper */}
-            <div className="shopifyOrderStepper">
-              {stepperSteps.map((step, idx) => {
-                const isCompleted = idx < currentStepIndex;
-                const isActive = idx === currentStepIndex;
-                return (
-                  <Fragment key={step.label}>
-                    <div className={`shopifyStepperStep ${isCompleted ? "completed" : ""} ${isActive ? "active" : ""}`}>
-                      <div className="shopifyStepperCircle">
-                        {isCompleted ? <Check size={16} /> : <span>{step.icon}</span>}
-                      </div>
-                      <div className="shopifyStepperText">
-                        <span className="shopifyStepperLabel">{step.label}</span>
-                        <span className="shopifyStepperSub">{step.sub}</span>
-                      </div>
-                    </div>
-                    {idx < stepperSteps.length - 1 && (
-                      <div className={`shopifyStepperLine ${idx < currentStepIndex ? "completed" : ""}`} />
-                    )}
-                  </Fragment>
-                );
-              })}
-            </div>
-
-            {/* Smart Next Step Action Ribbon */}
-            <div
-              className="shopifyNextStepBanner"
-              style={{
-                background: nextStepInfo.bg,
-                borderColor: nextStepInfo.border,
-                color: nextStepInfo.text,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", flex: 1 }}>
-                <span style={{ fontSize: "20px" }}>{nextStepInfo.icon}</span>
-                <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    <span style={{ fontSize: "11px", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.04em", background: "rgba(0,0,0,0.06)", padding: "2px 8px", borderRadius: "4px" }}>
-                      {nextStepInfo.badge}
-                    </span>
-                    <b style={{ fontSize: "13.5px", color: nextStepInfo.text }}>{nextStepInfo.step}</b>
-                  </div>
-                  <div style={{ fontSize: "13px", color: nextStepInfo.text, fontWeight: 550, marginTop: "2px" }}>
-                    {nextStepInfo.actionEng}
-                  </div>
-                </div>
-              </div>
-
-              {nextStepInfo.ctaText && (
-                <div style={{ flexShrink: 0 }}>
-                  {nextStepInfo.ctaType === "link" ? (
-                    <a
-                      href={nextStepInfo.ctaHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="shopifyBtnPrimary"
-                      style={{ background: "#16a34a", borderColor: "#15803d", color: "#fff", display: "inline-flex", alignItems: "center", gap: "6px", textDecoration: "none", padding: "8px 16px", fontSize: "12.5px" }}
-                    >
-                      <MessageSquare size={14} />
-                      <span>{nextStepInfo.ctaText}</span>
-                    </a>
-                  ) : nextStepInfo.ctaType === "book_postex" ? (
-                    <button
-                      type="button"
-                      className="shopifyBtnPrimary"
-                      onClick={bookWithPostex}
-                      disabled={saving || bookingPostex}
-                      style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: "8px 16px", fontSize: "12.5px" }}
-                    >
-                      <Truck size={14} />
-                      <span>{bookingPostex ? "Booking..." : nextStepInfo.ctaText}</span>
-                    </button>
-                  ) : nextStepInfo.ctaType === "check_status" ? (
-                    <button
-                      type="button"
-                      className="shopifyBtnPrimary"
-                      onClick={checkLivePostexStatus}
-                      disabled={saving || checkingPostex}
-                      style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: "8px 16px", fontSize: "12.5px" }}
-                    >
-                      <RefreshCw size={14} className={checkingPostex ? "animate-spin" : ""} />
-                      <span>{checkingPostex ? "Checking..." : nextStepInfo.ctaText}</span>
-                    </button>
-                  ) : nextStepInfo.ctaType === "packing_slip" ? (
-                    <button
-                      type="button"
-                      className="shopifyBtnSecondary"
-                      onClick={printPackingSlip}
-                      style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: "8px 16px", fontSize: "12.5px" }}
-                    >
-                      <Package size={14} />
-                      <span>{nextStepInfo.ctaText}</span>
-                    </button>
-                  ) : nextStepInfo.ctaType === "invoice" ? (
-                    <button
-                      type="button"
-                      className="shopifyBtnSecondary"
-                      onClick={printInvoice}
-                      style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: "8px 16px", fontSize: "12.5px" }}
-                    >
-                      <Printer size={14} />
-                      <span>{nextStepInfo.ctaText}</span>
-                    </button>
-                  ) : null}
-                </div>
-              )}
-            </div>
-          </div>
         </div>
 
         {/* 2-Column Shopify Grid */}
@@ -3254,7 +3129,7 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
                                     value={item.name || item.title || ""}
                                     onChange={(e) => updateItemField(index, "name", e.target.value)}
                                     placeholder="Enter suit name..."
-                                    style={{ padding: "5px 8px", fontSize: "12px", borderRadius: "5px", border: "1px solid #173d29", marginTop: "4px", width: "100%" }}
+                                    style={{ padding: "5px 8px", fontSize: "12px", borderRadius: "5px", border: "1px solid #2447c5", marginTop: "4px", width: "100%" }}
                                   />
                                 )}
                               </td>
@@ -3318,7 +3193,7 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
                                     style={{ background: "none", border: "none", color: "#dc2626", cursor: "pointer", fontSize: "14px" }}
                                     title="Remove item"
                                   >
-                                    🗑️
+                                    <Trash2 size={14} />
                                   </button>
                                 )}
                               </td>
@@ -3332,176 +3207,151 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
               </div>
             </div>
 
-            {/* 2. PAYMENT & ADVANCE SUMMARY CARD */}
+            {/* 2. PAYMENT SUMMARY CARD (Shopify Minimalist Style) */}
             <div className="shopifySectionCard">
               <div className="shopifySectionHeader">
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <CreditCard size={17} color="#4b5563" />
-                  <h3 style={{ margin: 0, fontSize: "14.5px", fontWeight: 700, color: "#111827" }}>
-                    Payment &amp; Financial Accounting
+                  <CreditCard size={15} color="#5b6478" />
+                  <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#11141c" }}>
+                    Payment
                   </h3>
                 </div>
                 {paymentStatus === "Paid" || (isPaymentPaidOrVerified && advNum >= calculatedOrderTotal && calculatedOrderTotal > 0) ? (
-                  <span className="shopifyPill paid"><span className="pillDot" /> 100% Prepaid</span>
+                  <span className="wsStatusPill isPaid"><span className="wsStatusDot" /> Paid</span>
                 ) : isPaymentPaidOrVerified && advNum > 0 ? (
-                  <span className="shopifyPill partially_paid"><span className="pillDot" /> Adv Verified ({getCurrencySymbol()}{advNum.toLocaleString()})</span>
+                  <span className="wsStatusPill isInfo"><span className="wsStatusDot" /> Partial · {getCurrencySymbol()}{advNum.toLocaleString()}</span>
                 ) : isPaymentRejected ? (
-                  <span className="shopifyPill returned"><span className="pillDot" /> Payment Rejected</span>
+                  <span className="wsStatusPill isDanger"><span className="wsStatusDot" /> Rejected</span>
                 ) : isPaymentProofSubmitted || (advNum > 0 && !isPaymentPaidOrVerified) ? (
-                  <span className="shopifyPill pending" style={{ background: "#fffbeb", color: "#b45309", borderColor: "#fde68a" }}>
-                    <span className="pillDot" style={{ background: "#d97706" }} /> Adv Pending ({getCurrencySymbol()}{advNum.toLocaleString()})
-                  </span>
+                  <span className="wsStatusPill isWarn"><span className="wsStatusDot" /> Advance pending</span>
                 ) : isDelivered ? (
-                  <span className="shopifyPill paid"><span className="pillDot" /> COD Collected</span>
+                  <span className="wsStatusPill isPaid"><span className="wsStatusDot" /> Paid</span>
                 ) : (
-                  <span className="shopifyPill pending"><span className="pillDot" /> COD Pending</span>
+                  <span className="wsStatusPill isNeutral"><span className="wsStatusDot" /> COD pending</span>
                 )}
               </div>
 
               <div className="shopifySectionBody">
-                {/* Net Cash to Collect Box */}
-                <div className={`shopifyCodDueCard ${currentCod === 0 ? "prepaid" : "cod"}`}>
-                  <div>
-                    <div className="shopifyCodLabel">
-                      {currentCod === 0
-                        ? "Payment Settled (100% Prepaid)"
-                        : Number(advancePaidAmount || 0) > 0
-                          ? `COD Balance Due (After ${getCurrencySymbol()}${Number(advancePaidAmount || 0).toLocaleString()} Advance)`
-                          : "Cash on Delivery (COD Due)"}
-                    </div>
-                    <div className="shopifyCodValue">
-                      {currentCod === 0 ? "Rs. 0 (Fully Paid)" : `${getCurrencySymbol()}${currentCod.toLocaleString()}`}
-                    </div>
+                {/* Clean Shopify Payment Breakdown */}
+                <div className="wsOrderLedger">
+                  <div className="wsOrderLedgerRow">
+                    <span>Subtotal · {orderItems.length} {orderItems.length === 1 ? "item" : "items"}</span>
+                    <span>{getCurrencySymbol()}{calculatedItemsTotal.toLocaleString()}</span>
                   </div>
-                  <span className={`shopifyCodBadge ${currentCod === 0 ? "prepaid" : ""}`}>
-                    {currentCod === 0 ? "Paid in full" : `Collect ${getCurrencySymbol()}${currentCod.toLocaleString()} from customer`}
-                  </span>
-                </div>
-
-                {/* Financial Breakdown Table */}
-                <div className="shopifyFinancialBreakdown">
-                  <div className="shopifyFinancialRow">
-                    <span>Items subtotal ({orderItems.length} items)</span>
-                    <b>{getCurrencySymbol()}{calculatedItemsTotal.toLocaleString()}</b>
-                  </div>
-                  <div className="shopifyFinancialRow">
-                    <span>Shipping / Delivery charges</span>
-                    <b>{getCurrencySymbol()}{deliveryChargeVal.toLocaleString()}</b>
+                  <div className="wsOrderLedgerRow">
+                    <span>Shipping</span>
+                    <span>{getCurrencySymbol()}{deliveryChargeVal.toLocaleString()}</span>
                   </div>
                   {Number(advancePaidAmount || 0) > 0 && (
-                    <div className="shopifyFinancialRow">
-                      <span>Advance payment received</span>
-                      <b style={{ color: "#15803d" }}>
+                    <div className="wsOrderLedgerRow">
+                      <span>Advance received</span>
+                      <span style={{ color: "#047857", fontWeight: 600 }}>
                         − {getCurrencySymbol()}{Number(advancePaidAmount || 0).toLocaleString()}
-                      </b>
+                      </span>
                     </div>
                   )}
-                  <div className="shopifyFinancialRow total">
-                    <span>Total Order Value</span>
-                    <b>{getCurrencySymbol()}{calculatedOrderTotal.toLocaleString()}</b>
+                  <div className="wsOrderLedgerRow isTotal">
+                    <span>Total</span>
+                    <span>{getCurrencySymbol()}{calculatedOrderTotal.toLocaleString()}</span>
                   </div>
-                  <div className="shopifyFinancialRow" style={{ fontWeight: 750, color: currentCod === 0 ? "#15803d" : "#1e40af", paddingTop: "4px", borderTop: "1px dashed #e2e8f0" }}>
-                    <span>Net Balance Due (COD Collection)</span>
-                    <b style={{ color: currentCod === 0 ? "#15803d" : "#1d4ed8" }}>
-                      {currentCod === 0 ? "Rs. 0 (Paid in Full)" : `${getCurrencySymbol()}${currentCod.toLocaleString()}`}
-                    </b>
-                  </div>
-                </div>
-
-                {/* 1-Click Accounting Shortcuts via Modern Segmented Control */}
-                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#4b5563", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                      Payment Terms &amp; Settlement
-                    </span>
-                    <span style={{ fontSize: "11.5px", color: "#6b7280" }}>
-                      {advancePaidAmount == calculatedOrderTotal && calculatedOrderTotal > 0 ? "100% Prepaid Settlement" : advancePaidAmount == (deliveryChargeVal || 250) ? "Delivery Advance Collected" : "Standard Cash on Delivery"}
+                  <div className="wsOrderLedgerRow isDue">
+                    <span>{currentCod === 0 ? "Paid in full" : "Balance due (COD)"}</span>
+                    <span>
+                      {currentCod === 0 ? `${getCurrencySymbol()}0` : `${getCurrencySymbol()}${currentCod.toLocaleString()}`}
                     </span>
                   </div>
-                  <div className="shopifySegmentedGroup">
-                    <button
-                      type="button"
-                      className={`shopifySegmentBtn ${advancePaidAmount == calculatedOrderTotal && calculatedOrderTotal > 0 ? "active" : ""}`}
-                      onClick={() => { setAdvancePaidAmount(calculatedOrderTotal); setPaymentStatus("Payment Verified"); }}
-                    >
-                      <CheckCircle2 size={13} />
-                      <span>100% Prepaid</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`shopifySegmentBtn advance ${advancePaidAmount == (deliveryChargeVal || 250) ? "active" : ""}`}
-                      onClick={() => { setAdvancePaidAmount(deliveryChargeVal || 250); setPaymentStatus("Payment Verified"); }}
-                    >
-                      <ReceiptText size={13} />
-                      <span>Delivery Advance ({getCurrencySymbol()}{(deliveryChargeVal || 250).toLocaleString()})</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`shopifySegmentBtn fullCod ${advancePaidAmount == 0 ? "active" : ""}`}
-                      onClick={() => { setAdvancePaidAmount(0); setPaymentStatus("COD pending"); }}
-                    >
-                      <Clock size={13} />
-                      <span>Full COD</span>
-                    </button>
+                </div>
+
+                {/* Collapsible Payment Terms & Accounting Controls (keeps default view razor-clean like Shopify) */}
+                <details className="wsOrderDisclosure">
+                  <summary>
+                    <span>Edit payment terms, advance &amp; settlement</span>
+                    <span className="wsOrderDisclosureMeta">
+                      {advancePaidAmount == calculatedOrderTotal && calculatedOrderTotal > 0 ? "Prepaid" : advancePaidAmount > 0 ? "Partial advance" : "Full COD"}
+                    </span>
+                  </summary>
+                  <div className="wsOrderDisclosureBody">
+                    <div className="shopifySegmentedGroup">
+                      <button
+                        type="button"
+                        className={`shopifySegmentBtn ${advancePaidAmount == calculatedOrderTotal && calculatedOrderTotal > 0 ? "active" : ""}`}
+                        onClick={() => { setAdvancePaidAmount(calculatedOrderTotal); setPaymentStatus("Payment Verified"); }}
+                      >
+                        <CheckCircle2 size={13} />
+                        <span>100% Prepaid</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`shopifySegmentBtn advance ${advancePaidAmount == (deliveryChargeVal || 250) ? "active" : ""}`}
+                        onClick={() => { setAdvancePaidAmount(deliveryChargeVal || 250); setPaymentStatus("Payment Verified"); }}
+                      >
+                        <ReceiptText size={13} />
+                        <span>Delivery Advance ({getCurrencySymbol()}{(deliveryChargeVal || 250).toLocaleString()})</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`shopifySegmentBtn fullCod ${advancePaidAmount == 0 ? "active" : ""}`}
+                        onClick={() => { setAdvancePaidAmount(0); setPaymentStatus("COD pending"); }}
+                      >
+                        <Clock size={13} />
+                        <span>Full COD</span>
+                      </button>
+                    </div>
+
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: "10px" }}>
+                      <label className="shopifyFieldLabel">
+                        Advance Received
+                        <input
+                          className="shopifyInput"
+                          type="number"
+                          min="0"
+                          max={calculatedOrderTotal}
+                          value={advancePaidAmount}
+                          onChange={(event) => setAdvancePaidAmount(event.target.value)}
+                          placeholder="0"
+                        />
+                      </label>
+                      <label className="shopifyFieldLabel">
+                        Transaction TID / Ref
+                        <input
+                          className="shopifyInput"
+                          value={paymentReference}
+                          onChange={(event) => setPaymentReference(event.target.value)}
+                          placeholder="Bank or card reference..."
+                        />
+                      </label>
+                      <label className="shopifyFieldLabel">
+                        Payment Status
+                        <select
+                          className="shopifyInput"
+                          value={paymentStatus}
+                          onChange={(event) => setPaymentStatus(event.target.value)}
+                        >
+                          <option>COD pending</option>
+                          <option>Advance Pending</option>
+                          <option>Proof Submitted</option>
+                          <option>Payment Verified</option>
+                          <option>Paid</option>
+                          <option>Payment Rejected</option>
+                          <option>Refunded</option>
+                        </select>
+                      </label>
+                      <label className="shopifyFieldLabel">
+                        Receiving Account
+                        <select
+                          className="shopifyInput"
+                          value={paymentAccountId}
+                          onChange={(event) => setPaymentAccountId(event.target.value)}
+                        >
+                          <option value="">Default Operating Account</option>
+                          <option value="operating_bank">Operating Bank Account</option>
+                          <option value="cod_wallet">Courier COD Receivable Wallet</option>
+                          <option value="petty_cash">Petty Cash</option>
+                        </select>
+                      </label>
+                    </div>
                   </div>
-                </div>
-
-                {/* Payment Form Fields */}
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "12px", borderTop: "1px solid #edf1ee", paddingTop: "14px" }}>
-                  <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                    <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#495a4f" }}>Advance Received</span>
-                    <input
-                      type="number"
-                      min="0"
-                      max={calculatedOrderTotal}
-                      value={advancePaidAmount}
-                      onChange={(event) => setAdvancePaidAmount(event.target.value)}
-                      placeholder="0"
-                      style={{ padding: "8px 10px", fontSize: "13px", borderRadius: "6px", border: "1px solid #d5dfd6" }}
-                    />
-                  </label>
-
-                  <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                    <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#495a4f" }}>Transaction TID / Ref</span>
-                    <input
-                      value={paymentReference}
-                      onChange={(event) => setPaymentReference(event.target.value)}
-                      placeholder="Bank transfer, card, or payment reference..."
-                      style={{ padding: "8px 10px", fontSize: "13px", borderRadius: "6px", border: "1px solid #d5dfd6" }}
-                    />
-                  </label>
-
-                  <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                    <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#495a4f" }}>Payment Status</span>
-                    <select
-                      value={paymentStatus}
-                      onChange={(event) => setPaymentStatus(event.target.value)}
-                      style={{ padding: "8px 10px", fontSize: "13px", borderRadius: "6px", border: "1px solid #d5dfd6" }}
-                    >
-                      <option>COD pending</option>
-                      <option>Advance Pending</option>
-                      <option>Proof Submitted</option>
-                      <option>Payment Verified</option>
-                      <option>Paid</option>
-                      <option>Payment Rejected</option>
-                      <option>Refunded</option>
-                    </select>
-                  </label>
-
-                  <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                    <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#495a4f" }}>Receiving Account (Finance)</span>
-                    <select
-                      value={paymentAccountId}
-                      onChange={(event) => setPaymentAccountId(event.target.value)}
-                      style={{ padding: "8px 10px", fontSize: "13px", borderRadius: "6px", border: "1px solid #d5dfd6" }}
-                    >
-                      <option value="">Default Operating Account</option>
-                      <option value="operating_bank">Operating Bank Account</option>
-                      <option value="cod_wallet">Courier COD Receivable Wallet</option>
-                      <option value="petty_cash">Petty Cash</option>
-                    </select>
-                  </label>
-                </div>
+                </details>
 
                 {/* Dynamic Context-Aware Payment & Fulfillment Action Area */}
                 <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", borderTop: "1px solid #edf1ee", paddingTop: "14px" }}>
@@ -3711,7 +3561,7 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
                 </div>
 
                 {/* Collapsible Returns Workflow */}
-                <details style={{ background: "#f8faf8", border: "1px solid #dce4dd", borderRadius: "8px", padding: "12px 16px" }}>
+                <details style={{ background: "#fafafc", border: "1px solid #e5e8f0", borderRadius: "8px", padding: "12px 16px" }}>
                   <summary style={{ fontSize: "13px", fontWeight: 700, color: "#243b2e", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
                       <RefreshCw size={13} />
@@ -3772,7 +3622,7 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
                     )}
                     {auditTimeline.map((entry, index) => (
                       <div key={entry.id || `audit-${index}`} className="shopifyTimelineItem">
-                        <div className="shopifyTimelineDot" style={{ background: "#16452c" }} />
+                        <div className="shopifyTimelineDot" style={{ background: "#2447c5" }} />
                         <span className="shopifyTimelineText">
                           <b>{entry.action}</b>
                           {entry.actorRole ? ` · ${entry.actorRole}` : ""}
@@ -3830,35 +3680,21 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
                       href={waLink}
                       target="_blank"
                       rel="noopener noreferrer"
-                      style={{
-                        padding: "8px 14px",
-                        fontSize: "12.5px",
-                        fontWeight: 700,
-                        flex: 1,
-                        justifyContent: "center",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        background: "#16a34a",
-                        color: "#ffffff",
-                        borderRadius: "6px",
-                        border: "1px solid #15803d",
-                        textDecoration: "none",
-                        boxShadow: "0 1px 2px rgba(22, 163, 74, 0.2)",
-                      }}
-                      title="Open WhatsApp with pre-filled confirmation message"
+                      className="shopifyRowBtn"
+                      style={{ flex: 1, justifyContent: "center", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "6px", height: "34px" }}
+                      title="Message customer on WhatsApp"
                     >
-                      <MessageSquare size={14} />
-                      <span>WhatsApp Customer</span>
+                      <MessageSquare size={13} color="#2447c5" />
+                      <span>WhatsApp</span>
                     </a>
                   )}
                   {rawPhoneDigits && (
                     <a
                       href={`tel:${order.phone}`}
-                      className="shopifyBtnSecondary"
-                      style={{ padding: "8px 14px", fontSize: "12.5px", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                      className="shopifyRowBtn"
+                      style={{ flex: 1, justifyContent: "center", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "6px", height: "34px" }}
                     >
-                      <Phone size={13} />
+                      <Phone size={13} color="#5b6478" />
                       <span>{order.phone}</span>
                     </a>
                   )}
@@ -3866,29 +3702,166 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
 
                 {/* Shipping Address */}
                 <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "5px" }}>
-                    <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#63756a", textTransform: "uppercase" }}>Delivery Address</span>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                    <span style={{ fontSize: "11px", fontWeight: 700, color: "#6b7488", textTransform: "uppercase", letterSpacing: "0.05em" }}>Shipping Address</span>
                     <button
                       type="button"
-                      className="shopifyOrderCopyBtn"
+                      className="wsOrderCopyChip"
                       onClick={copyAddressToClipboard}
                     >
                       <Copy size={11} />
                       <span>{copiedAddress ? "Copied" : "Copy"}</span>
                     </button>
                   </div>
-                  <div className="shopifyAddressBlock">
+                  <div className="shopifyAddressBlock" style={{ background: "#f8f9fc", border: "1px solid #edf0f7", borderRadius: "9px", padding: "10px 12px", fontSize: "12.5px", color: "#2d3444", lineHeight: 1.5 }}>
                     <div>{order.address || order.city || "No street address provided"}</div>
                     {order.city && (
-                      <div style={{ fontSize: "12px", color: "#55675c" }}>City: <b style={{ color: "#173d29" }}>{order.city}</b></div>
+                      <div style={{ fontSize: "12px", color: "#5b6478", marginTop: "2px" }}>City: <b style={{ color: "#11141c" }}>{order.city}</b></div>
                     )}
                     {order.email && (
-                      <div style={{ fontSize: "12px", color: "#6a7c70" }}>✉️ {order.email}</div>
+                      <div style={{ fontSize: "12px", color: "#5b6478", marginTop: "2px" }}>{order.email}</div>
                     )}
                   </div>
                 </div>
               </div>
             </div>
+
+            {/* 1B. COD RISK SHIELD CARD (TypeSafe Jev AI) */}
+            {(isCodOrder || Number(order.amountPayableOnDelivery || 0) > 0 || jevCodShield) && (
+              <div className="shopifySectionCard">
+                <div className="shopifySectionHeader">
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <ShieldAlert size={16} color="#2447c5" />
+                    <h3 style={{ margin: 0, fontSize: "14.5px", fontWeight: 700, color: "#11141c" }}>COD Risk Shield</h3>
+                  </div>
+                  {jevCodShield?.ok ? (
+                    <span
+                      style={{
+                        padding: "2px 9px",
+                        borderRadius: "999px",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        background:
+                          jevCodShield.riskLevel === "critical" || jevCodShield.riskLevel === "high"
+                            ? "#fee2e2"
+                            : jevCodShield.riskLevel === "medium"
+                              ? "#fef3c7"
+                              : "#dcfce7",
+                        color:
+                          jevCodShield.riskLevel === "critical" || jevCodShield.riskLevel === "high"
+                            ? "#991b1b"
+                            : jevCodShield.riskLevel === "medium"
+                              ? "#92400e"
+                              : "#166534",
+                      }}
+                    >
+                      {(jevCodShield.riskLevel || "low").toUpperCase()} · {jevCodShield.riskScore}/100
+                    </span>
+                  ) : (
+                    <span style={{ fontSize: "11px", fontWeight: 600, color: "#6b7488" }}>Jev AI</span>
+                  )}
+                </div>
+
+                <div className="shopifySectionBody" style={{ display: "grid", gap: "10px" }}>
+                  {jevCodShield?.ok ? (
+                    <>
+                      <div
+                        style={{
+                          padding: "9px 11px",
+                          borderRadius: "8px",
+                          background:
+                            jevCodShield.recommendedAction === "auto_confirm"
+                              ? "#f0fdf4"
+                              : jevCodShield.recommendedAction === "hold_fake_order"
+                                ? "#fef2f2"
+                                : "#f8fafc",
+                          border:
+                            jevCodShield.recommendedAction === "auto_confirm"
+                              ? "1px solid #bbf7d0"
+                              : jevCodShield.recommendedAction === "hold_fake_order"
+                                ? "1px solid #fecaca"
+                                : "1px solid #e2e8f0",
+                          fontSize: "12.5px",
+                          color: "#1e293b",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: "5px", fontWeight: 700, marginBottom: "3px" }}>
+                          <Sparkles size={12} color="#2447c5" />
+                          <span>{jevCodShield.recommendedActionLabel || jevCodShield.recommendedAction}</span>
+                        </div>
+                        {Array.isArray(jevCodShield.reasons) && jevCodShield.reasons.length > 0 && (
+                          <div style={{ fontSize: "11.5px", color: "#475569", lineHeight: 1.45 }}>
+                            {jevCodShield.reasons.join(" · ")}
+                          </div>
+                        )}
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "11.5px" }}>
+                        <div style={{ padding: "7px 9px", borderRadius: "7px", background: "#f8f9fc", border: "1px solid #edf0f7" }}>
+                          <div style={{ color: "#6b7488", fontWeight: 600 }}>Address Detail</div>
+                          <b style={{ color: jevCodShield.isVagueAddress ? "#b45309" : "#15803d" }}>
+                            {jevCodShield.isVagueAddress ? "Needs Landmark" : "Complete"}
+                          </b>
+                        </div>
+                        <div style={{ padding: "7px 9px", borderRadius: "7px", background: "#f8f9fc", border: "1px solid #edf0f7" }}>
+                          <div style={{ color: "#6b7488", fontWeight: 600 }}>Buyer Signal</div>
+                          <b style={{ color: jevCodShield.isSuspiciousFake ? "#b91c1c" : "#15803d" }}>
+                            {jevCodShield.isSuspiciousFake ? "Suspicious" : "Genuine"}
+                          </b>
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                        {jevCodShield.isVagueAddress && waPhone && (
+                          <a
+                            href={`https://wa.me/${waPhone}?text=${encodeURIComponent(
+                              `Assalam-o-Alaikum ${order.customer || ""}, apke order ${order.id} ki smooth courier delivery ke liye apna exact House/Street No. ya qareebi Landmark share kr dein. Shukriya!`,
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="shopifyRowBtn primary"
+                            style={{ flex: 1, justifyContent: "center", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "5px" }}
+                          >
+                            <MessageSquare size={12} />
+                            <span>Ask Landmark</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          className="shopifyRowBtn"
+                          disabled={jevCodScanning || !order.rawId}
+                          onClick={handleRunJevCodScan}
+                          style={{ flex: jevCodShield.isVagueAddress ? "0 0 auto" : 1, justifyContent: "center", display: "inline-flex", alignItems: "center", gap: "5px" }}
+                        >
+                          {jevCodScanning ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+                          <span>Re-scan</span>
+                        </button>
+                      </div>
+                    </>
+                  ) : jevCodShield && jevCodShield.configured === false ? (
+                    <div style={{ fontSize: "12px", color: "#92400e", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", padding: "8px 10px" }}>
+                      Add <code>TYPESAFE_API_KEY</code> in <code>.env</code> to enable Jev COD Risk Shield.
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+                      <span style={{ fontSize: "12px", color: "#5b6478", lineHeight: 1.4 }}>
+                        Check street address completeness, fake buyer signals &amp; RTO probability.
+                      </span>
+                      <button
+                        type="button"
+                        className="shopifyRowBtn"
+                        disabled={jevCodScanning || !order.rawId}
+                        onClick={handleRunJevCodScan}
+                        style={{ whiteSpace: "nowrap", color: "#2447c5", borderColor: "#c7d2fe", background: "#f8faff", display: "inline-flex", alignItems: "center", gap: "5px" }}
+                      >
+                        {jevCodScanning ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+                        <span>{jevCodScanning ? "Scanning..." : "Scan Risk"}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* 2. LOGISTICS & POSTEX DISPATCH CARD */}
             <div className="shopifySectionCard">
@@ -3903,14 +3876,14 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
               </div>
 
               <div className="shopifySectionBody">
-                {/* Ship From & Return Address (PostEx Warehouse Locations) */}
-                <div style={{ marginBottom: "12px", padding: "10px 12px", background: tracking ? "#f0fdf4" : "#f8fafc", borderRadius: "8px", border: tracking ? "1px solid #bbf7d0" : "1px solid #e2e8f0" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
-                    <span style={{ fontSize: "11px", fontWeight: 700, color: tracking ? "#166534" : "#475569", textTransform: "uppercase", display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                      <Warehouse size={13} color={tracking ? "#166534" : "#0f766e"} />
-                      {tracking ? "Courier Warehouses" : "Ship From & Return Address"}
+                {/* Ship From & Return Address */}
+                <div style={{ marginBottom: "12px", padding: "12px", background: "#f8f9fc", borderRadius: "9px", border: "1px solid #edf0f7" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                    <span style={{ fontSize: "11px", fontWeight: 700, color: "#5b6478", textTransform: "uppercase", letterSpacing: "0.05em", display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                      <Warehouse size={13} color="#2447c5" />
+                      {tracking ? "Dispatch Origin" : "Ship From & Return Warehouse"}
                     </span>
-                    {!tracking && pickupLoading && <span style={{ fontSize: "10.5px", color: "#64748b" }}>Loading...</span>}
+                    {!tracking && pickupLoading && <span style={{ fontSize: "10.5px", color: "#6b7488" }}>Loading...</span>}
                   </div>
 
                   {!tracking ? (
@@ -4000,14 +3973,14 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
                       )}
                     </div>
                   ) : (
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px" }}>
-                      <div style={{ color: "#166534", fontWeight: 600, display: "flex", alignItems: "center", gap: "5px" }}>
-                        <span>📍 Shipped From: <b>{order.pickupCity || selectedPickupObj?.cityName || "Warehouse"}</b></span>
-                        <span style={{ fontSize: "11px", color: "#15803d", fontWeight: 400 }}>({order.pickupAddressCode || drawerPickupCode || "001"})</span>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "5px", fontSize: "12.5px", color: "#2d3444" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                        <span>Origin: <b>{order.pickupCity || selectedPickupObj?.cityName || "Primary Warehouse"}</b></span>
+                        <span style={{ fontSize: "11px", color: "#6b7488" }}>({order.pickupAddressCode || drawerPickupCode || "001"})</span>
                       </div>
-                      <div style={{ color: "#065f46", fontWeight: 600, display: "flex", alignItems: "center", gap: "5px" }}>
-                        <span>↩️ Return Warehouse: <b>{order.returnCity || selectedReturnObj?.cityName || order.pickupCity || "Same origin"}</b></span>
-                        <span style={{ fontSize: "11px", color: "#047857", fontWeight: 400 }}>({order.returnAddressCode || effectiveReturnCode || "001"})</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                        <span>Returns to: <b>{order.returnCity || selectedReturnObj?.cityName || order.pickupCity || "Same origin"}</b></span>
+                        <span style={{ fontSize: "11px", color: "#6b7488" }}>({order.returnAddressCode || effectiveReturnCode || "001"})</span>
                       </div>
                     </div>
                   )}
@@ -4034,12 +4007,12 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
                   ) : (
                     <div style={{ marginTop: "6px", display: "flex", flexDirection: "column", gap: "8px" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                        <code style={{ fontSize: "14px", fontWeight: 800, color: "#166534", background: "#f0fdf4", border: "1px solid #bbf7d0", padding: "4px 8px", borderRadius: "5px", flex: 1 }}>
+                        <code style={{ fontSize: "13px", fontWeight: 700, color: "#1c39a3", background: "#eef2ff", border: "1px solid #ccd7ff", padding: "5px 9px", borderRadius: "7px", flex: 1 }}>
                           {tracking}
                         </code>
                         <button
                           type="button"
-                          className="shopifyOrderCopyBtn"
+                          className="wsOrderCopyChip"
                           onClick={copyTrackingToClipboard}
                         >
                           <Copy size={11} />
@@ -4178,7 +4151,7 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
                 <div>
                   <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#63756a", textTransform: "uppercase" }}>Order Channel</span>
                   <div style={{ marginTop: "4px" }}>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", background: "#f1f5f2", border: "1px solid #d4ded6", padding: "4px 10px", borderRadius: "6px", fontSize: "12.5px", fontWeight: 600, color: "#173d29" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", background: "#f1f5f2", border: "1px solid #d4ded6", padding: "4px 10px", borderRadius: "6px", fontSize: "12.5px", fontWeight: 600, color: "#11141c" }}>
                       {orderSourceBadge(order.source).label}
                     </span>
                   </div>
@@ -4194,7 +4167,7 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
                   />
                   <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "6px" }}>
                     {tags.split(",").map((t) => t.trim()).filter(Boolean).map((tag) => (
-                      <span key={tag} style={{ background: "#edf4ef", border: "1px solid #c8d9cc", color: "#173d29", padding: "2px 7px", borderRadius: "4px", fontSize: "11px", fontWeight: 600 }}>
+                      <span key={tag} style={{ background: "#edf4ef", border: "1px solid #c8d9cc", color: "#11141c", padding: "2px 7px", borderRadius: "4px", fontSize: "11px", fontWeight: 600 }}>
                         {tag}
                       </span>
                     ))}
@@ -4203,7 +4176,7 @@ function OrderDetailDrawer({ order, catalogProducts = [], onClose, onUpdate, can
 
                 {/* Meta Pixel & Events Log Link */}
                 <div style={{ borderTop: "1px solid #edf1ee", paddingTop: "10px", fontSize: "12px", color: "#6a7c70" }}>
-                  <div>Shared Event ID: <code style={{ color: "#173d29" }}>{order.order_number || String(order.id).replace(/^#/, "")}</code></div>
+                  <div>Shared Event ID: <code style={{ color: "#11141c" }}>{order.order_number || String(order.id).replace(/^#/, "")}</code></div>
                   <div style={{ marginTop: "6px", display: "flex", gap: "6px" }}>
                     {onNavigateToEvents && (
                       <button
@@ -4253,11 +4226,14 @@ function orderSourceBadge(source = "") {
 }
 
 function whatsappNumber(phone = "") {
-  const digits = String(phone || "").replace(/\D/g, "");
+  const raw = String(phone || "").trim();
+  const digits = raw.replace(/\D/g, "");
   if (!digits) return "";
+  // Preserve explicit international numbers (e.g. +1..., +44..., +971...)
+  if (raw.startsWith("+")) return digits;
   if (digits.startsWith("92")) return digits;
   if (digits.startsWith("0")) return `92${digits.slice(1)}`;
-  return `92${digits}`;
+  return digits.length >= 11 ? digits : `92${digits}`;
 }
 
 function WhatsAppIcon({ size = 13, className = "" }) {
@@ -4291,13 +4267,13 @@ function OrderTable({
         <thead>
           <tr>
             {selectable && (
-              <th style={{ width: "38px", textAlign: "center" }}>
+              <th style={{ width: "40px", textAlign: "center" }}>
                 <input
                   type="checkbox"
                   aria-label="Select all orders"
                   checked={rows.length > 0 && rows.every((row) => selectedOrderIds.includes(row.id))}
                   onChange={onToggleSelectAll}
-                  style={{ accentColor: "#173d29", width: "16px", height: "16px", cursor: "pointer" }}
+                  style={{ accentColor: "#2447c5", width: "15px", height: "15px", cursor: "pointer" }}
                 />
               </th>
             )}
@@ -4306,8 +4282,8 @@ function OrderTable({
             <th>Items</th>
             <th>Payment</th>
             <th>Fulfillment</th>
-            <th>Total</th>
-            <th style={{ textAlign: "right" }}>Actions</th>
+            <th style={{ textAlign: "right" }}>Total</th>
+            <th style={{ textAlign: "right", width: "116px" }}></th>
           </tr>
         </thead>
         <tbody>
@@ -4347,7 +4323,11 @@ function OrderTable({
             const isDelivered = rawStatusLower.includes("deliver");
             const isReturned = rawStatusLower.includes("return");
             const isOutForDelivery = rawStatusLower.includes("out for delivery") || rawStatusLower.includes("attempt");
-            const isBooked = Boolean(order.tracking && !String(order.tracking).startsWith("MANUAL-")) || rawStatusLower.includes("book") || rawStatusLower.includes("transit") || rawStatusLower.includes("warehouse");
+            const isBooked =
+              Boolean(order.tracking && !String(order.tracking).startsWith("MANUAL-")) ||
+              ((rawStatusLower.includes("book") && !rawStatusLower.includes("unbook")) ||
+                rawStatusLower.includes("transit") ||
+                rawStatusLower.includes("warehouse"));
 
             const rowClass = [
               "shopifyOrderRow",
@@ -4356,272 +4336,170 @@ function OrderTable({
 
             return (
               <Fragment key={order.id}>
-                <tr className={rowClass} onClick={() => onSelect && onSelect(order)}>
+                <tr className={`wsOrderRow ${isSelected ? "isSelected" : ""}`} onClick={() => onSelect && onSelect(order)}>
                   {selectable && (
-                    <td onClick={(e) => e.stopPropagation()} style={{ textAlign: "center" }}>
+                    <td onClick={(e) => e.stopPropagation()} style={{ textAlign: "center", width: "40px" }}>
                       <input
                         type="checkbox"
                         aria-label={`Select order ${order.id}`}
                         checked={isSelected}
                         onChange={() => onToggleSelectOrder(order.id)}
-                        style={{ accentColor: "#173d29", width: "16px", height: "16px", cursor: "pointer" }}
+                        style={{ accentColor: "#2447c5", width: "15px", height: "15px", cursor: "pointer" }}
                       />
                     </td>
                   )}
 
                   {/* 1. Order ID & Date */}
-                  <td>
+                  <td style={{ whiteSpace: "nowrap" }}>
                     <button
                       type="button"
-                      className="shopifyOrderNumLink"
+                      className="wsOrderNumBtn"
                       onClick={(e) => { e.stopPropagation(); onSelect && onSelect(order); }}
                     >
                       {order.id}
                     </button>
-                    <div className="shopifyOrderDate">{order.date}</div>
-                    {source.label !== "Storefront" && (
-                      <span className={`shopifySourceTag shopifySource_${source.tone}`}>
-                        {source.icon} {source.label}
-                      </span>
-                    )}
+                    <div className="wsOrderMetaSub">
+                      {order.date}
+                      {source.label !== "Storefront" ? ` · ${source.label}` : ""}
+                    </div>
                   </td>
 
-                  {/* 2. Customer & Phone */}
+                  {/* 2. Customer & City (ultra-clean 2 lines, zero badge spam) */}
                   <td>
-                    <div className="shopifyCustomerCell">
-                      <span className="shopifyCustomerName">{order.customer || "Guest Customer"}</span>
-                      <div className="shopifyCustomerMeta">
-                        {order.city && (
-                          <span className="shopifyCityPill">
-                            <MapPin size={10} />
-                            <span>{order.city}</span>
-                          </span>
-                        )}
-                        {waPhone && (
-                          <a
-                            className="shopifyWaBtn"
-                            href={`https://wa.me/${waPhone}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            title={`Chat with ${order.customer} on WhatsApp`}
-                          >
-                            <WhatsAppIcon size={12} />
-                            <span>WhatsApp</span>
-                          </a>
-                        )}
-                      </div>
+                    <div className="wsOrderPrimaryText">{order.customer || "Guest Customer"}</div>
+                    <div className="wsOrderMetaSub">
+                      {order.city || order.phone || "—"}
+                      {order.jevCodShield?.ok && Number(order.jevCodShield.riskScore || 0) >= 55 && (
+                        <span style={{ color: "#b91c1c", fontWeight: 600 }}> · High RTO Risk</span>
+                      )}
                     </div>
                   </td>
 
                   {/* 3. Items Summary */}
                   <td>
                     {orderItems.length > 0 ? (
-                      <div className="shopifyItemSummaryCell">
+                      <div className="wsOrderItemCell">
                         {thumbUrl ? (
-                          <img src={thumbUrl} alt={firstItem.name} className="shopifyItemThumbSmall" />
+                          <img src={thumbUrl} alt={firstItem.name} className="wsOrderThumb" />
                         ) : (
-                          <div className="shopifyItemThumbSmall fallback">
-                            <ShoppingBag size={16} />
+                          <div className="wsOrderThumb isFallback">
+                            <ShoppingBag size={14} />
                           </div>
                         )}
-                        <div className="shopifyItemInfo">
-                          <span className="shopifyItemTitle" title={firstItem.name || firstItem.title}>
+                        <div className="wsOrderItemText">
+                          <span className="wsOrderItemTitle" title={firstItem.name || firstItem.title}>
                             {firstItem.name || firstItem.title}
-                            {Number(firstItem.quantity || 1) > 1 && ` × ${firstItem.quantity}`}
+                            {Number(firstItem.quantity || 1) > 1 ? ` × ${firstItem.quantity}` : ""}
                           </span>
-                          <div className="shopifyItemMetaChips">
-                            {firstItem.size && (
-                              <span className={isCustomItemSize(firstItem.size) ? "shopifyCustomSizeTag" : "shopifySizeTag"}>
-                                {isCustomItemSize(firstItem.size) ? "Custom" : firstItem.size}
-                              </span>
-                            )}
-                            {orderItems.length > 1 && (
-                              <span className="shopifyMoreItemsTag">
-                                +{orderItems.length - 1} more
-                              </span>
-                            )}
-                            {note && (
-                              <span className="shopifyNoteChip" title={`Note: ${note}`}>
-                                <FileText size={10} />
-                                <span>Note</span>
-                              </span>
-                            )}
-                          </div>
+                          <span className="wsOrderMetaSub">
+                            {[
+                              firstItem.size ? (isCustomItemSize(firstItem.size) ? "Custom" : firstItem.size) : null,
+                              orderItems.length > 1 ? `+${orderItems.length - 1} more` : null,
+                              note ? "Has note" : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || `${orderItems.length} item`}
+                          </span>
                         </div>
                       </div>
                     ) : (
-                      <span style={{ color: "#8c9c91" }}>No items</span>
+                      <span className="wsOrderMetaSub">No items</span>
                     )}
                   </td>
 
-                  {/* 4. Payment Status */}
-                  <td onClick={(e) => e.stopPropagation()}>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                  {/* 4. Calm Payment Pill */}
+                  <td onClick={(e) => e.stopPropagation()} style={{ whiteSpace: "nowrap" }}>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
                       {isVerifiedPayment && isFullPrepaid ? (
-                        <span className="shopifyPill paid" title="100% Prepaid · Payment Verified">
-                          <span className="pillDot" /> 100% Prepaid
-                        </span>
+                        <span className="wsStatusPill isPaid"><span className="wsStatusDot" /> Paid</span>
                       ) : isVerifiedPayment && isDeliveryAdv ? (
-                        <span className="shopifyPill partially_paid" title={`Advance ${getCurrencySymbol()}${orderAdv.toLocaleString()} Verified · COD ${getCurrencySymbol()}${orderCod.toLocaleString()} Due`}>
-                          <span className="pillDot" /> Adv {getCurrencySymbol()}{orderAdv.toLocaleString()} · COD {getCurrencySymbol()}{orderCod.toLocaleString()}
-                        </span>
+                        <span className="wsStatusPill isInfo"><span className="wsStatusDot" /> Partial</span>
                       ) : isVerifiedPayment && isDelivered ? (
-                        <span className="shopifyPill paid" title="Delivered & Full Paid">
-                          <span className="pillDot" /> Paid (Delivered)
-                        </span>
+                        <span className="wsStatusPill isPaid"><span className="wsStatusDot" /> Paid</span>
                       ) : isRejectedPayment ? (
-                        <span className="shopifyPill returned" title="Payment proof rejected">
-                          <span className="pillDot" /> Rejected
-                        </span>
+                        <span className="wsStatusPill isDanger"><span className="wsStatusDot" /> Rejected</span>
                       ) : isProofSubmitted ? (
-                        <span className="shopifyPill pending" style={{ background: "#fef3c7", color: "#92400e", borderColor: "#fde68a" }} title="Payment proof submitted — verify required">
-                          <span className="pillDot" style={{ background: "#d97706" }} /> Proof Submitted
-                        </span>
+                        <span className="wsStatusPill isWarn"><span className="wsStatusDot" /> Proof sent</span>
                       ) : orderAdv > 0 ? (
-                        <span className="shopifyPill pending" style={{ background: "#fffbeb", color: "#b45309", borderColor: "#fde68a" }} title={`Advance ${getCurrencySymbol()}${orderAdv.toLocaleString()} verification pending`}>
-                          <span className="pillDot" style={{ background: "#d97706" }} /> Adv Pending ({getCurrencySymbol()}{orderAdv.toLocaleString()})
-                        </span>
+                        <span className="wsStatusPill isWarn"><span className="wsStatusDot" /> Adv pending</span>
                       ) : isDelivered ? (
-                        <span className="shopifyPill paid" title="Delivered COD collected">
-                          <span className="pillDot" /> COD Collected
-                        </span>
+                        <span className="wsStatusPill isPaid"><span className="wsStatusDot" /> Paid</span>
                       ) : (
-                        <span className="shopifyPill pending" title={`COD ${getCurrencySymbol()}${orderTotal.toLocaleString()} due on delivery`}>
-                          <span className="pillDot" /> COD {getCurrencySymbol()}{orderTotal.toLocaleString()}
-                        </span>
+                        <span className="wsStatusPill isNeutral"><span className="wsStatusDot" /> COD</span>
                       )}
 
                       {needsQuickVerify && onQuickVerify && (
                         <button
                           type="button"
-                          className="shopifyPrimaryButton"
-                          style={{
-                            padding: "2px 8px",
-                            fontSize: "11px",
-                            alignSelf: "flex-start",
-                            borderRadius: "4px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "3px",
-                            marginTop: "2px",
-                          }}
+                          className="wsOrderMiniVerify"
                           onClick={(e) => {
                             e.stopPropagation();
                             onQuickVerify(order);
                           }}
-                          title="1-Click: Verify payment, move to Packing & post to Finance"
+                          title="Verify advance payment"
                         >
-                          <Check size={11} /> Verify
+                          Verify
                         </button>
                       )}
                     </div>
                   </td>
 
-                  {/* 5. Fulfillment / Courier */}
-                  <td>
-                    {isDelivered ? (
-                      <span className="shopifyPill delivered">
-                        <span className="pillDot" /> Fulfilled
-                      </span>
-                    ) : isReturned ? (
-                      <span className="shopifyPill returned">
-                        <span className="pillDot" /> Returned
-                      </span>
-                    ) : isOutForDelivery ? (
-                      <span className="shopifyPill out_for_delivery">
-                        <span className="pillDot" /> Out for delivery
-                      </span>
-                    ) : isBooked ? (
-                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "2px" }}>
-                        <span className="shopifyPill in_transit">
-                          <span className="pillDot" /> In transit
-                        </span>
-                        {order.tracking && (
-                          <a
-                            href={`https://postex.pk/tracking?cn=${order.tracking}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="shopifyTrackingLink"
-                            onClick={(e) => e.stopPropagation()}
-                            title="Open live tracking on PostEx.pk"
-                          >
-                            <Truck size={11} />
-                            <span>{order.tracking}</span>
-                          </a>
-                        )}
-                      </div>
-                    ) : (
-                      <span className="shopifyPill unfulfilled">
-                        <span className="pillDot" /> Unfulfilled
-                      </span>
-                    )}
-                  </td>
-
-                  {/* 6. Total PKR */}
-                  <td>
-                    <div className="shopifyTotalCell">
-                      <span className="shopifyTotalValue">{getCurrencySymbol()}{orderTotal.toLocaleString()}</span>
-                      <span className="shopifyTotalSub">
-                        {isFullPrepaid && isVerifiedPayment
-                          ? "100% Prepaid"
-                          : isFullPrepaid && !isVerifiedPayment
-                            ? "Prepaid (Pending)"
-                            : orderAdv > 0
-                              ? `Adv: ${getCurrencySymbol()}${orderAdv.toLocaleString()} · COD: ${getCurrencySymbol()}${orderCod.toLocaleString()}`
-                              : `COD: ${getCurrencySymbol()}${orderCod.toLocaleString()}`}
-                      </span>
+                  {/* 5. Calm Fulfillment Pill */}
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "3px" }}>
+                      {isDelivered ? (
+                        <span className="wsStatusPill isPaid"><span className="wsStatusDot" /> Fulfilled</span>
+                      ) : isReturned ? (
+                        <span className="wsStatusPill isDanger"><span className="wsStatusDot" /> Returned</span>
+                      ) : isOutForDelivery ? (
+                        <span className="wsStatusPill isInfo"><span className="wsStatusDot" /> Out for delivery</span>
+                      ) : isBooked ? (
+                        <span className="wsStatusPill isInfo"><span className="wsStatusDot" /> In transit</span>
+                      ) : (
+                        <span className="wsStatusPill isWarn"><span className="wsStatusDot" /> Unfulfilled</span>
+                      )}
+                      {order.tracking && (
+                        <span className="wsOrderTrackMono">{order.tracking}</span>
+                      )}
                     </div>
                   </td>
 
-                  {/* 7. Actions */}
-                  <td style={{ textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
-                    <div className="shopifyRowActions" style={{ justifyContent: "flex-end" }}>
-                      {onSelect && (
-                        <button
-                          type="button"
-                          className="shopifyRowBtn primary"
-                          onClick={() => onSelect(order)}
-                          title="Open full order details"
-                        >
-                          <Eye size={12} />
-                          <span>View</span>
-                        </button>
-                      )}
+                  {/* 6. Right-aligned Tabular Total */}
+                  <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                    <div className="wsOrderAmount">{getCurrencySymbol()}{orderTotal.toLocaleString()}</div>
+                    <div className="wsOrderMetaSub">
+                      {isFullPrepaid ? "Prepaid" : orderAdv > 0 ? `COD ${getCurrencySymbol()}${orderCod.toLocaleString()}` : "COD"}
+                    </div>
+                  </td>
+
+                  {/* 7. Quiet Actions (View + subtle hover print + chevron) */}
+                  <td style={{ textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                    <div className="wsOrderRowActions">
                       {onPrintSingleOrder && (
                         <button
                           type="button"
-                          className="shopifyRowBtn iconOnly"
+                          className="wsOrderGhostIcon wsRevealOnRowHover"
                           onClick={() => onPrintSingleOrder(order)}
-                          title="Print customer invoice"
+                          title="Print invoice"
                         >
-                          <Printer size={13} />
+                          <Printer size={14} />
                         </button>
                       )}
-                      {onDeleteOrder && (
+                      {onSelect && (
                         <button
                           type="button"
-                          className="shopifyRowBtn iconOnly danger"
-                          onClick={() => onDeleteOrder(order)}
-                          title={
-                            String(order.status || order.raw?.status || "").trim().toLowerCase() === "draft"
-                              ? "Delete draft order permanently"
-                              : "Cancel and archive order"
-                          }
+                          className="wsOrderViewBtn"
+                          onClick={() => onSelect(order)}
                         >
-                          {String(order.status || order.raw?.status || "").trim().toLowerCase() === "draft" ? (
-                            <Trash2 size={13} />
-                          ) : (
-                            <XCircle size={13} />
-                          )}
+                          View
                         </button>
                       )}
                       <button
                         type="button"
-                        className="shopifyRowBtn iconOnly expandToggle"
+                        className="wsOrderGhostIcon"
                         onClick={() => setExpandedId(isExpanded ? null : order.id)}
                         aria-expanded={isExpanded}
-                        title={isExpanded ? "Collapse inline preview" : "Expand inline summary"}
+                        title={isExpanded ? "Hide preview" : "Quick preview"}
                       >
                         {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                       </button>

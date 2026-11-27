@@ -104,6 +104,8 @@ test("Phase 2 phone/email normalization and Customer CRM scoring logic", () => {
     marketingOptIn: false,
     ordersCount: 0,
     lifetimeValueMinor: 0,
+    storeCreditBalanceMinor: 0,
+    loyaltyPointsBalance: 0,
     currencyCode: "PKR",
     tags: [],
     notes: "",

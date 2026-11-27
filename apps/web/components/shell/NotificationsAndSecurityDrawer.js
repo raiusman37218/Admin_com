@@ -127,7 +127,10 @@ export default function NotificationsAndSecurityDrawer() {
           body: noteBody.trim(),
         }),
       });
-      if (!res.ok) throw new Error("Unable to broadcast notification.");
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(extractApiError(d, "Unable to broadcast notification."));
+      }
       setNoteTitle("");
       setNoteBody("");
       setNotice("Team alert broadcasted via live SSE.");
@@ -145,8 +148,8 @@ export default function NotificationsAndSecurityDrawer() {
     setNotice("");
     try {
       const res = await apiFetch("/api/v1/security/2fa/setup", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error?.message || data?.error || "Unable to initialize 2FA.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to initialize 2FA."));
       setTotpSetup(data);
     } catch (err) {
       setError(err.message);
@@ -220,8 +223,8 @@ export default function NotificationsAndSecurityDrawer() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(pwdForm),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error?.message || data?.error || "Password update failed.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Password update failed."));
       setPwdForm({ currentPassword: "", newPassword: "" });
       setNotice("Account password updated.");
     } catch (err) {
@@ -236,63 +239,41 @@ export default function NotificationsAndSecurityDrawer() {
       {/* Topbar Trigger Buttons */}
       <button
         type="button"
+        className="wsTopbarBtn wsHideBelow1220"
         onClick={() => {
           setActiveTab("onboarding");
           setOpen(true);
           loadData();
         }}
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "5px",
-          background: "rgba(255,255,255,0.1)",
-          color: "#f4f7f2",
-          border: "1px solid rgba(255,255,255,0.2)",
-          borderRadius: "6px",
-          padding: "5px 10px",
-          fontSize: "12px",
-          fontWeight: 600,
-          cursor: "pointer",
-        }}
+        title="Workspace setup checklist & account security"
       >
-        <ShieldCheck size={13} />
-        Setup {onboarding ? `${onboarding.completionPct}%` : ""}
+        <ShieldCheck size={13} color="#2447c5" />
+        <span>Setup {onboarding ? `${onboarding.completionPct}%` : ""}</span>
       </button>
 
       <button
         type="button"
+        className="wsTopbarBtn"
         aria-label="Open Notifications Center"
         onClick={() => {
           setActiveTab("notifications");
           setOpen(true);
           loadData();
         }}
-        style={{
-          position: "relative",
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "5px",
-          background: "rgba(255,255,255,0.1)",
-          color: "#fff",
-          border: "1px solid rgba(255,255,255,0.2)",
-          borderRadius: "6px",
-          padding: "5px 10px",
-          fontSize: "12px",
-          fontWeight: 600,
-          cursor: "pointer",
-        }}
+        title="Operational alerts & notifications"
       >
-        <Bell size={13} />
-        Alerts
+        <Bell size={13} color="#2d3444" />
+        <span>Alerts</span>
         {unreadCount > 0 && (
           <span
             style={{
-              background: "#ef4444",
-              color: "#fff",
+              background: "#dc2626",
+              color: "#ffffff",
               borderRadius: "999px",
               padding: "1px 6px",
               fontSize: "10.5px",
-              fontWeight: 800,
+              fontWeight: 700,
+              lineHeight: 1.4,
             }}
           >
             {unreadCount}
@@ -359,11 +340,15 @@ export default function NotificationsAndSecurityDrawer() {
       {/* Slide-Over Drawer */}
       {open && (
         <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setOpen(false);
+          }}
           style={{
             position: "fixed",
             inset: 0,
-            background: "rgba(15,23,42,0.5)",
-            zIndex: 1100,
+            background: "rgba(17, 20, 28, 0.48)",
+            backdropFilter: "blur(3px)",
+            zIndex: 10400,
             display: "flex",
             justifyContent: "flex-end",
           }}
@@ -372,14 +357,14 @@ export default function NotificationsAndSecurityDrawer() {
             style={{
               width: "min(520px, 100vw)",
               height: "100%",
-              background: "#fff",
-              color: "#0f172a",
+              background: "#ffffff",
+              color: "#11141c",
               overflowY: "auto",
               padding: "22px",
               display: "grid",
               alignContent: "start",
               gap: "16px",
-              boxShadow: "-8px 0 32px rgba(0,0,0,0.22)",
+              boxShadow: "-10px 0 36px rgba(17, 20, 28, 0.2)",
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid #e2e8f0", paddingBottom: "12px" }}>
@@ -422,9 +407,9 @@ export default function NotificationsAndSecurityDrawer() {
                       borderRadius: "7px",
                       fontSize: "12.5px",
                       fontWeight: active ? 700 : 600,
-                      border: active ? "1px solid #4f46e5" : "1px solid #e2e8f0",
-                      background: active ? "#eef2ff" : "#fff",
-                      color: active ? "#3730a3" : "#475569",
+                      border: active ? "1px solid #2447c5" : "1px solid #e5e8f0",
+                      background: active ? "#eef2ff" : "#ffffff",
+                      color: active ? "#2447c5" : "#5a6376",
                       cursor: "pointer",
                     }}
                   >
@@ -515,15 +500,20 @@ export default function NotificationsAndSecurityDrawer() {
             )}
 
             {/* TAB 2: ONBOARDING CHECKLIST */}
+            {activeTab === "onboarding" && !onboarding && (
+              <div style={{ padding: "24px", textAlign: "center", color: "#5a6376", background: "#f4f6fb", borderRadius: "10px", fontSize: "13px" }}>
+                Loading workspace setup progress...
+              </div>
+            )}
             {activeTab === "onboarding" && onboarding && (
               <div style={{ display: "grid", gap: "12px" }}>
-                <div style={{ padding: "14px", background: "#f8fafc", borderRadius: "10px", border: "1px solid #e2e8f0" }}>
+                <div style={{ padding: "14px", background: "#f4f6fb", borderRadius: "10px", border: "1px solid #e5e8f0" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: "13.5px" }}>
                     <span>Workspace Setup Progress</span>
                     <span>{onboarding.completedSteps} / {onboarding.totalSteps} ({onboarding.completionPct}%)</span>
                   </div>
-                  <div style={{ height: "8px", background: "#e2e8f0", borderRadius: "999px", marginTop: "8px", overflow: "hidden" }}>
-                    <div style={{ width: `${onboarding.completionPct}%`, height: "100%", background: "#16a34a" }} />
+                  <div style={{ height: "8px", background: "#e5e8f0", borderRadius: "999px", marginTop: "8px", overflow: "hidden" }}>
+                    <div style={{ width: `${onboarding.completionPct}%`, height: "100%", background: "#2447c5", transition: "width 0.25s ease" }} />
                   </div>
                 </div>
 
@@ -537,18 +527,18 @@ export default function NotificationsAndSecurityDrawer() {
                       color: "inherit",
                       padding: "12px",
                       borderRadius: "8px",
-                      border: step.completed ? "1px solid #bbf7d0" : "1px solid #e2e8f0",
-                      background: step.completed ? "#f0fdf4" : "#fff",
+                      border: step.completed ? "1px solid #ccd7ff" : "1px solid #e5e8f0",
+                      background: step.completed ? "#f3f6ff" : "#ffffff",
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 600, fontSize: "13px" }}>
-                      <CheckCircle2 size={16} color={step.completed ? "#16a34a" : "#94a3b8"} />
+                      <CheckCircle2 size={16} color={step.completed ? "#2447c5" : "#94a3b8"} />
                       {step.title}
                     </div>
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: step.completed ? "#15803d" : "#4f46e5" }}>
+                    <span style={{ fontSize: "12px", fontWeight: 700, color: step.completed ? "#2447c5" : "#5a6376" }}>
                       {step.completed ? "Done" : "Open ->"}
                     </span>
                   </a>

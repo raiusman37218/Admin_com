@@ -1,11 +1,11 @@
-# CommerceOS — Standalone Multi-Tenant E-Commerce Management Platform
+# CommerceOS — Standalone Multi-Tenant E-Commerce & ERP Platform
 
-Production-ready, Supabase-free, multi-tenant SaaS platform built on **Option B (Balanced Modular Monolith + Dedicated Worker)**:
+Independent, multi-tenant, multi-store, multi-currency E-Commerce Operations & ERP platform:
 
-- **Frontend (`apps/web`)**: Next.js 15 / React 19 Admin Dashboard (public storefront completely removed; opens directly into workspace authentication & management, Workspace/Store Switcher, Channels & API Keys Hub, SSE live stream).
-- **Backend API (`apps/api`)**: NestJS v11 running on **Fastify v5** + **Drizzle ORM** + **PostgreSQL 17 (with native Row-Level Security)** + **AES-256-GCM envelope encryption** + **Cloudflare R2** + **Server-Sent Events (SSE)**.
-- **Background Worker (`apps/worker`)**: Separately deployable **BullMQ** worker backed by **Valkey / Redis** handling scheduled courier tracking sync, Shopify/WooCommerce webhooks & syncs, SSRF-safe outbound plugin webhooks, transactional email, and nightly retention maintenance.
-- **Shared Contracts (`packages/shared`)**: Granular RBAC permissions (6 tiers + custom roles), currency-agnostic minor-unit math, `CommercePlatformAdapter` (`Native`, `Shopify`, `WooCommerce`, `Custom Headless`), and `CourierProviderAdapter` (`PostEx`, `Manual`, extensible).
+- **Frontend (`apps/web`)**: Next.js 15 / React 19 Admin Dashboard with modular operational workspaces (Catalog, Orders, Inventory & Manufacturing, Customers & CRM, COD Verification, Courier Operations, Returns/RMA, Finance & Reconciliation, 11-Report Analytics, Settings, Guided Onboarding, TOTP 2FA, SSE Live Notifications) and same-origin API proxy (`/api/v1/*`).
+- **Backend API (`apps/api`)**: NestJS v11 running on **Fastify v5** + **Drizzle ORM** + **PostgreSQL 17 (`ENABLE` + `FORCE ROW LEVEL SECURITY`)** + **AES-256-GCM envelope encryption** + **Cloudflare R2** + **Server-Sent Events (SSE)** + Pino structured logging & Sentry/webhook error reporting.
+- **Background Worker (`apps/worker`)**: Separately deployable **BullMQ** worker backed by **Valkey / Redis** handling scheduled PostEx courier tracking sweeps, `shipment_events` persistence, SSRF-safe outbound plugin webhooks, transactional SMTP email, nightly maintenance cleanup, and loopback `/health` + `/ready` probes.
+- **Shared Contracts (`packages/shared`)**: Canonical RBAC permissions, minor-unit money math, order lifecycle state machine, CSV injection-safe utilities, PostgreSQL URL normalization, courier adapter interfaces, and observability helpers.
 
 ---
 
@@ -15,7 +15,7 @@ Production-ready, Supabase-free, multi-tenant SaaS platform built on **Option B 
    ```bash
    cp .env.example .env
    ```
-2. **Start PostgreSQL 17 & Valkey (Redis):**
+2. **Start local PostgreSQL 17 & Valkey (optional if using Neon + cloud Redis):**
    ```bash
    docker compose -f docker-compose.dev.yml up -d
    ```
@@ -23,9 +23,10 @@ Production-ready, Supabase-free, multi-tenant SaaS platform built on **Option B 
    ```bash
    npm install
    ```
-4. **Generate/apply database migrations (including PostgreSQL RLS policies, triggers & views) and seed demo workspace:**
+4. **Build shared package, check/apply migrations & seed demo workspace:**
    ```bash
-   npm run db:generate
+   npm run build:shared
+   npm run db:migrate:status
    npm run db:migrate
    npm run db:seed
    ```
@@ -39,19 +40,30 @@ Production-ready, Supabase-free, multi-tenant SaaS platform built on **Option B 
 
 ---
 
-## Optional: One-Time Legacy Supabase Data Import
+## Quality Assurance & Operations Commands
 
-If migrating historical data from an existing Supabase PostgreSQL database into Tenant #1:
 ```bash
-LEGACY_SUPABASE_DB_URL="postgresql://..." DATABASE_ADMIN_URL="postgresql://..." DRY_RUN=true npm run db:migrate-legacy
-# Verify checksums, then run with DRY_RUN=false
+# Build all 4 workspaces
+npm run build
+
+# Run unit & Next.js proxy tests (shared, api, worker, web)
+npm test
+
+# Run live PostgreSQL + Fastify integration suites (tenant/store RLS, 2FA/security, concurrency, finance, perf)
+npm run test:integration
+
+# Production readiness utilities
+npm run db:provision-role -- --dry-run
+npm run db:migrate:check
+npm run ops:check-env -- --env-file=.env --check-db
+npm run ops:smoke -- --base-url=https://app.yourdomain.com --require-https
 ```
 
 ---
 
-## Production Deployment (Hetzner + Coolify + Cloudflare)
+## Production Deployment
 
-1. Provision a Hetzner CX33 (4 vCPU / 8 GB RAM) running Coolify (or scale to 2× nodes separating Postgres/Valkey over Hetzner Private Network).
-2. Point your Coolify Docker Compose deployment to `docker-compose.yml`.
-3. Configure environment variables from `.env.example` (strong 64-hex `AUTH_SECRET` and `ENCRYPTION_MASTER_KEY`, plus Cloudflare R2 bucket credentials).
-4. Place Cloudflare in front for DNS, SSL, WAF, edge DDoS protection, and `$0` egress R2 public media delivery.
+See the full Phase 7 guide in [`docs/engineering/PRODUCTION_READINESS.md`](file:///d:/admin_com/docs/engineering/PRODUCTION_READINESS.md) covering:
+- Provisioning a non-superuser, `NOBYPASSRLS` runtime role (`commerce_app`)
+- Hardened Docker images & `docker-compose.yml` (with optional `--profile tls` Caddy HTTPS proxy or Nginx config in `deploy/nginx/commerceos.conf`)
+- Zero-downtime migration workflow, automated encrypted `pg_dump` backups, verified staging restore drills, and CI/CD (`.github/workflows/ci.yml` + manual `release.yml`)

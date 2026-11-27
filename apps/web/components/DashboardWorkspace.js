@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { apiFetch } from "../lib/apiClient";
 import { formatTenantMoney } from "../lib/formatCurrency";
+import BrandLaunchpadCard from "./BrandLaunchpadCard";
 import {
   Activity,
   AlertCircle,
@@ -513,13 +514,9 @@ export default function DashboardWorkspace({
       {/* 1. Header Command Strip */}
       <header className="dashboardWorkspaceHeader">
         <div className="dashboardWorkspaceHeaderLeft">
-          <div className="dashboardWorkspaceLiveBadge">
-            <span className="dashboardWorkspaceLiveDot" />
-            <span>Live Store Operations</span>
-          </div>
-          <h1>{greetingTime}, CommerceOS</h1>
+          <h1>{greetingTime}, {String(currentAdminUser?.name || "Team").split(" ")[0]}</h1>
           <p>
-            {formattedDate} · <span className="dashboardWorkspaceSubtext">Store telemetry active</span>
+            {formattedDate} · <span className="dashboardWorkspaceSubtext">Live store performance &amp; operations</span>
           </p>
         </div>
 
@@ -568,6 +565,9 @@ export default function DashboardWorkspace({
           </div>
         </div>
       </header>
+
+      {/* Brand Launchpad Onboarding Checklist */}
+      <BrandLaunchpadCard setActive={setActive} />
 
       {/* 2. Core Polaris-Grade KPI Grid */}
       <section className="dashboardWorkspaceKpis" aria-label="Key performance indicators">
@@ -891,7 +891,7 @@ export default function DashboardWorkspace({
                     className="dashboardWorkspacePipelineSegment"
                     style={{
                       width: `${widthPct}%`,
-                      background: palette[stage] || "#173d29",
+                      background: palette[stage] || "#2447c5",
                     }}
                     title={`${stage}: ${count} (${Math.round(widthPct)}%)`}
                   />
@@ -969,7 +969,7 @@ export default function DashboardWorkspace({
                     {p.image ? (
                       <img src={p.image} alt={p.name} />
                     ) : (
-                      <Package size={16} color="#8a9c90" />
+                      <Package size={16} color="#8a93a6" />
                     )}
                   </div>
                   <div className="dashboardWorkspaceRankContent">
@@ -1012,7 +1012,7 @@ export default function DashboardWorkspace({
                   <div key={idx} className="dashboardWorkspaceCityRow">
                     <div className="dashboardWorkspaceCityInfo">
                       <div className="dashboardWorkspaceCityName">
-                        <MapPin size={14} color="#166534" />
+                        <MapPin size={14} color="#2447c5" />
                         <strong>{c.city}</strong>
                       </div>
                       <div className="dashboardWorkspaceCityValues">

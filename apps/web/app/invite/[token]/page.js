@@ -50,7 +50,7 @@ export default function AcceptInvitePage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(extractApiError(data, "Unable to accept invitation."));
       await tenant?.refreshContext?.();
-      router.push("/");
+      router.push("/workspace");
     } catch (err) {
       setError(err.message);
     } finally {
@@ -59,11 +59,11 @@ export default function AcceptInvitePage() {
   }
 
   return (
-    <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: "#f4f7f5", padding: "24px" }}>
-      <div style={{ width: "min(440px, 100%)", background: "#fff", borderRadius: "14px", padding: "28px", border: "1px solid #d5dfd6", boxShadow: "0 12px 30px rgba(0,0,0,0.08)" }}>
+    <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: "#fafafc", padding: "24px", fontFamily: '"Segoe UI Variable Text", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' }}>
+      <div style={{ width: "min(440px, 100%)", background: "#ffffff", borderRadius: "14px", padding: "30px", border: "1px solid #e5e8f0", boxShadow: "0 12px 32px rgba(17, 20, 28, 0.06)" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "18px" }}>
-          <img src="/brand-mark.svg" alt="CommerceOS" style={{ width: 28, height: 28, borderRadius: 6 }} />
-          <b style={{ fontSize: "18px", color: "#132f22" }}>CommerceOS Team Invitation</b>
+          <img src="/brand-mark.svg" alt="CommerceOS" style={{ width: 30, height: 30, borderRadius: 8 }} />
+          <b style={{ fontSize: "17px", color: "#11141c", letterSpacing: "-0.02em" }}>CommerceOS Team Invitation</b>
         </div>
 
         {loading && <p style={{ color: "#64748b" }}>Verifying invitation...</p>}

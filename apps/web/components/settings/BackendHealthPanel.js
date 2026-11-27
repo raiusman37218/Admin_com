@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { apiFetch } from "../../lib/apiClient";
+import { apiFetch, extractApiError } from "../../lib/apiClient";
 
 export default function BackendHealthPanel() {
   const [health, setHealth] = useState(null);
@@ -14,8 +14,8 @@ export default function BackendHealthPanel() {
     setError("");
     try {
       const response = await apiFetch("/api/v1/system-health", { cache: "no-store" });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Unable to run backend health check.");
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(extractApiError(result, "Unable to run backend health check."));
       setHealth(result);
     } catch (healthError) {
       setError(healthError.message);
@@ -83,7 +83,7 @@ export default function BackendHealthPanel() {
               <span>{Math.round((okCount / totalCount) * 100)}%</span>
             </div>
             <div style={{ height: "8px", borderRadius: "999px", background: "#e2e8e4", overflow: "hidden" }}>
-              <div style={{ width: `${Math.round((okCount / totalCount) * 100)}%`, height: "100%", background: "#1d6840" }} />
+              <div style={{ width: `${Math.round((okCount / totalCount) * 100)}%`, height: "100%", background: "#2447c5" }} />
             </div>
             <small style={{ color: "#64748b", fontSize: "12px" }}>{okCount} passing · {warnCount} warnings · {failCount} errors</small>
           </div>
@@ -93,7 +93,7 @@ export default function BackendHealthPanel() {
               <span>{Math.round((Number(securitySummary.passed || 0) / secTotal) * 100)}%</span>
             </div>
             <div style={{ height: "8px", borderRadius: "999px", background: "#e2e8e4", overflow: "hidden" }}>
-              <div style={{ width: `${Math.round((Number(securitySummary.passed || 0) / secTotal) * 100)}%`, height: "100%", background: "#287a4c" }} />
+              <div style={{ width: `${Math.round((Number(securitySummary.passed || 0) / secTotal) * 100)}%`, height: "100%", background: "#2447c5" }} />
             </div>
             <small style={{ color: "#64748b", fontSize: "12px" }}>{securitySummary.passed || 0} of {secTotal} security controls enforced</small>
           </div>

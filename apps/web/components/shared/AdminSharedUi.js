@@ -103,7 +103,7 @@ export function VisualBars({ title, subtitle, items = [], format = (value) => va
             <div className="visualBarRow" key={`${item.label}-${index}`}>
               <div className="barInfo">
                 <div className="barLabelGroup">
-                  <i className="barDot" style={{ background: item.color || "#1d6840" }} />
+                  <i className="barDot" style={{ background: item.color || "#2447c5" }} />
                   <span className="barLabel">{item.label}</span>
                 </div>
                 <div className="barValues">
@@ -112,7 +112,7 @@ export function VisualBars({ title, subtitle, items = [], format = (value) => va
                 </div>
               </div>
               <div className="barTrack">
-                <i style={{ "--bar-width": `${width}%`, "--bar-color": item.color || "#1d6840" }} />
+                <i style={{ "--bar-width": `${width}%`, "--bar-color": item.color || "#2447c5" }} />
               </div>
             </div>
           );
@@ -154,7 +154,7 @@ export function VisualDonut({ title, subtitle, items = [], centerLabel = "", cen
               cy={size / 2}
               r={radius}
               fill="none"
-              stroke="#edf2ed"
+              stroke="#e5e8f0"
               strokeWidth={strokeWidth}
             />
             {total > 0 &&
@@ -173,7 +173,7 @@ export function VisualDonut({ title, subtitle, items = [], centerLabel = "", cen
                     cy={size / 2}
                     r={radius}
                     fill="none"
-                    stroke={item.color || "#1d6840"}
+                    stroke={item.color || "#2447c5"}
                     strokeWidth={strokeWidth}
                     strokeDasharray={`${dashLen} ${gapLen}`}
                     strokeDashoffset={offset}
@@ -195,7 +195,7 @@ export function VisualDonut({ title, subtitle, items = [], centerLabel = "", cen
             return (
               <div key={`${item.label}-${index}`} className="legendItem">
                 <div className="legendLabelGroup">
-                  <i style={{ background: item.color || "#1d6840" }} />
+                  <i style={{ background: item.color || "#2447c5" }} />
                   <span>{item.label}</span>
                 </div>
                 <div className="legendValueGroup">
@@ -203,7 +203,7 @@ export function VisualDonut({ title, subtitle, items = [], centerLabel = "", cen
                   <b>{item.value}</b>
                 </div>
                 <div className="legendMiniTrack">
-                  <div className="legendMiniFill" style={{ width: `${percent}%`, background: item.color || "#1d6840" }} />
+                  <div className="legendMiniFill" style={{ width: `${percent}%`, background: item.color || "#2447c5" }} />
                 </div>
               </div>
             );
@@ -215,7 +215,7 @@ export function VisualDonut({ title, subtitle, items = [], centerLabel = "", cen
   );
 }
 
-export function VisualProgress({ label, value, helper, color = "#1d6840" }) {
+export function VisualProgress({ label, value, helper, color = "#2447c5" }) {
   return (
     <div className="visualProgress">
       <div>

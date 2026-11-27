@@ -290,25 +290,21 @@ export default function ReturnsRmaWorkspace() {
       </div>
 
       {error && <div className="adminErrorBanner">{error}</div>}
-      {notice && (
-        <div style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: 600 }}>
-          {notice}
-        </div>
-      )}
+      {notice && <div className="wsNoticeBanner">{notice}</div>}
 
-      {/* KPI Strip */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "12px" }}>
+      {/* Minimalist Unified Metric Strip */}
+      <div className="wsMetricStrip wsMetricCols5">
         {[
           { label: "Total RMAs", value: summary.totalRmas, sub: "All return requests" },
-          { label: "Pending QC Inspection", value: summary.pendingInspection, sub: "Awaiting warehouse check", warn: summary.pendingInspection > 0 },
+          { label: "Pending QC", value: summary.pendingInspection, sub: "Awaiting inspection", alert: summary.pendingInspection > 0 },
           { label: "Awaiting Refund", value: summary.awaitingRefund, sub: "Resolution = Refund" },
-          { label: "Restocked Units", value: summary.restockedUnits, sub: "Added back to sellable" },
-          { label: "Total Refunded", value: formatTenantMoney(summary.totalRefunded, cur), sub: `${summary.exchangesCreated} exchange order(s)` },
+          { label: "Restocked Units", value: summary.restockedUnits, sub: "Back in sellable stock" },
+          { label: "Total Refunded", value: formatTenantMoney(summary.totalRefunded, cur), sub: `${summary.exchangesCreated} exchange(s)`, accent: true },
         ].map((k) => (
-          <div key={k.label} className="adminCard" style={{ padding: "14px 16px" }}>
-            <div style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>{k.label}</div>
-            <div style={{ fontSize: "22px", fontWeight: 800, color: k.warn ? "#b45309" : "#0f172a", marginTop: "4px" }}>{k.value}</div>
-            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>{k.sub}</div>
+          <div key={k.label} className="wsMetricCell">
+            <span className="wsMetricLabel">{k.label}</span>
+            <strong className={`wsMetricValue ${k.alert ? "isAlert" : k.accent ? "isAccent" : ""}`}>{k.value}</strong>
+            <span className="wsMetricSub">{k.sub}</span>
           </div>
         ))}
       </div>
@@ -316,7 +312,7 @@ export default function ReturnsRmaWorkspace() {
       {/* Filters & Table */}
       <section className="adminCard" style={{ padding: "16px", display: "grid", gap: "14px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
-          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+          <div className="wsSubTabBar" style={{ borderBottom: "none", paddingBottom: 0 }}>
             {[
               { id: "all", label: "All RMAs" },
               { id: "pending_qc", label: "Pending QC" },
@@ -327,17 +323,8 @@ export default function ReturnsRmaWorkspace() {
               <button
                 key={f.id}
                 type="button"
+                className={`wsSubTab ${statusFilter === f.id ? "isActive" : ""}`}
                 onClick={() => setStatusFilter(f.id)}
-                style={{
-                  padding: "5px 11px",
-                  borderRadius: "999px",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  border: statusFilter === f.id ? "1px solid #0f172a" : "1px solid #e2e8f0",
-                  background: statusFilter === f.id ? "#0f172a" : "#f8fafc",
-                  color: statusFilter === f.id ? "#fff" : "#334155",
-                  cursor: "pointer",
-                }}
               >
                 {f.label}
               </button>

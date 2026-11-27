@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertOctagon,
+  Barcode,
   CheckCircle2,
   Clock,
   MapPin,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { apiFetch } from "../../lib/apiClient";
 import { formatTenantMoney } from "../../lib/formatCurrency";
+import DispatchDeskPanel from "./DispatchDeskPanel";
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -113,6 +115,8 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
     isDefault: false,
     apiBaseUrl: "",
     token: "",
+    apiSecret: "",
+    sandbox: false,
     coveredCities: "",
     estimatedCostPkr: "",
     priority: "10",
@@ -140,6 +144,18 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
   useEffect(() => {
     loadHub();
   }, [loadHub]);
+
+  useEffect(() => {
+    if (!carrierModalOpen && !ndrOrder && !timelineShipment) return undefined;
+    function handleEsc(event) {
+      if (event.key !== "Escape") return;
+      if (carrierModalOpen) setCarrierModalOpen(false);
+      else if (ndrOrder) setNdrOrder(null);
+      else if (timelineShipment) setTimelineShipment(null);
+    }
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [carrierModalOpen, ndrOrder, timelineShipment]);
 
   async function handleQuickBook(order) {
     const carrierId = selectedCarrierByOrder[order.id] || order.recommendedCarrier?.id || couriers.find((c) => c.status === "active")?.id || "";
@@ -275,6 +291,8 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
         isDefault: couriers.length === 0,
         apiBaseUrl: "",
         token: "",
+        apiSecret: "",
+        sandbox: false,
         coveredCities: "Karachi, Lahore, Islamabad",
         estimatedCostPkr: "250",
         priority: "10",
@@ -291,6 +309,8 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
         isDefault: Boolean(c.isDefault),
         apiBaseUrl: c.apiBaseUrl || "",
         token: "",
+        apiSecret: "",
+        sandbox: Boolean(s.sandbox),
         coveredCities: Array.isArray(s.coveredCities) ? s.coveredCities.join(", ") : "",
         estimatedCostPkr: s.estimatedCostPkr !== undefined ? String(s.estimatedCostPkr) : "",
         priority: s.priority !== undefined ? String(s.priority) : "10",
@@ -316,7 +336,19 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
         priority: Number(carrierForm.priority || 0),
         codEnabled: carrierForm.codEnabled,
         prepaidEnabled: carrierForm.prepaidEnabled,
+        sandbox: Boolean(carrierForm.sandbox),
       };
+      const credentials = {};
+      if (carrierForm.token.trim()) {
+        credentials.apiToken = carrierForm.token.trim();
+        credentials.apiKey = carrierForm.token.trim();
+      }
+      if (carrierForm.apiSecret.trim()) {
+        credentials.apiSecret = carrierForm.apiSecret.trim();
+      }
+      if (carrierForm.sandbox) {
+        credentials.sandbox = "true";
+      }
       const payload = {
         ...(carrierForm.id ? { id: carrierForm.id } : {}),
         name: carrierForm.name,
@@ -324,7 +356,7 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
         status: carrierForm.status,
         isDefault: carrierForm.isDefault,
         apiBaseUrl: carrierForm.apiBaseUrl || null,
-        ...(carrierForm.token.trim() ? { credentials: { token: carrierForm.token.trim(), apiKey: carrierForm.token.trim() } } : {}),
+        ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
         settings,
       };
       const res = await apiFetch("/api/v1/couriers", {
@@ -378,35 +410,37 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
 
       {error && <div className="adminErrorBanner">{error}</div>}
       {notice && (
-        <div style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: 600 }}>
+        <div style={{ background: "#eef2ff", border: "1px solid #ccd7ff", color: "#1c39a3", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: 600 }}>
           {notice}
         </div>
       )}
 
-      {/* KPI Strip */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "12px" }}>
+      {/* Minimalist Unified Metric Strip */}
+      <div className="wsMetricStrip wsMetricCols4">
         {[
           { label: "Awaiting Booking", value: awaitingBooking.length, sub: "Ready for AWB dispatch" },
-          { label: "Booked & In Transit", value: shipments.length, sub: `${deliveredCount} delivered` },
-          { label: "NDR / Delayed Alerts", value: ndrQueue.length, sub: "Needs reattempt or RTO", danger: ndrQueue.length > 0 },
+          { label: "Booked & In Transit", value: shipments.length, sub: `${deliveredCount} delivered`, accent: true },
+          { label: "NDR & Delayed", value: ndrQueue.length, sub: "Needs reattempt or RTO", alert: ndrQueue.length > 0 },
           { label: "Active Carriers", value: couriers.filter((c) => c.status === "active").length, sub: `${couriers.length} configured` },
         ].map((k) => (
-          <div key={k.label} className="adminCard" style={{ padding: "14px 16px" }}>
-            <div style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>{k.label}</div>
-            <div style={{ fontSize: "22px", fontWeight: 800, color: k.danger ? "#b91c1c" : "#0f172a", marginTop: "4px" }}>{k.value}</div>
-            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>{k.sub}</div>
+          <div key={k.label} className="wsMetricCell">
+            <span className="wsMetricLabel">{k.label}</span>
+            <strong className={`wsMetricValue ${k.alert ? "isAlert" : k.accent ? "isAccent" : ""}`}>{k.value}</strong>
+            <span className="wsMetricSub">{k.sub}</span>
           </div>
         ))}
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", borderBottom: "1px solid #e2e8f0", paddingBottom: "10px" }}>
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+        <div className="wsSubTabBar" style={{ flex: 1 }}>
           {[
             { id: "awaiting", label: `Ready to Book (${awaitingBooking.length})`, icon: Package },
-            { id: "shipments", label: `Shipments & Tracking (${shipments.length})`, icon: Truck },
-            { id: "ndr", label: `NDR & Exceptions (${ndrQueue.length})`, icon: AlertOctagon },
-            { id: "carriers", label: `Carriers & Routing (${couriers.length})`, icon: Route },
+            { id: "shipments", label: `Shipments (${shipments.length})`, icon: Truck },
+            { id: "dispatch", label: "Scan-to-Pack & Load-Sheets", icon: Barcode },
+            { id: "routing", label: "Smart Routing", icon: Sparkles },
+            { id: "ndr", label: `NDR (${ndrQueue.length})`, icon: AlertOctagon },
+            { id: "carriers", label: `Carriers (${couriers.length})`, icon: Route },
           ].map((t) => {
             const Icon = t.icon;
             const active = subTab === t.id;
@@ -414,20 +448,8 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
               <button
                 key={t.id}
                 type="button"
+                className={`wsSubTab ${active ? "isActive" : ""}`}
                 onClick={() => setSubTab(t.id)}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  padding: "7px 14px",
-                  borderRadius: "8px",
-                  border: active ? "1px solid #4f46e5" : "1px solid #e2e8f0",
-                  background: active ? "#eef2ff" : "#fff",
-                  color: active ? "#3730a3" : "#475569",
-                  fontWeight: active ? 700 : 600,
-                  fontSize: "13px",
-                  cursor: "pointer",
-                }}
               >
                 <Icon size={14} /> {t.label}
               </button>
@@ -691,6 +713,17 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
         </section>
       )}
 
+      {/* TAB 5 & 6: SMART ROUTING RULES & WAREHOUSE DISPATCH DESK */}
+      {(subTab === "routing" || subTab === "dispatch") && (
+        <DispatchDeskPanel
+          mode={subTab}
+          couriers={couriers}
+          shipments={shipments}
+          awaitingBooking={awaitingBooking}
+          onRefreshHub={loadHub}
+        />
+      )}
+
       {/* PARTIAL / SPLIT FULFILLMENT BOOKING MODAL */}
       {bookModalOrder && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.5)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: "16px" }}>
@@ -822,11 +855,18 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
 
       {/* CARRIER ROUTING & CREDENTIALS MODAL */}
       {carrierModalOpen && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.5)", zIndex: 1060, display: "flex", alignItems: "center", justifyContent: "center", padding: "16px" }}>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Connect Carrier"
+          onClick={(e) => { if (e.target === e.currentTarget) setCarrierModalOpen(false); }}
+          onKeyDown={(e) => { if (e.key === "Escape") setCarrierModalOpen(false); }}
+          style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.5)", zIndex: 1060, display: "flex", alignItems: "center", justifyContent: "center", padding: "16px" }}
+        >
           <form onSubmit={handleSaveCarrier} className="adminCard" style={{ width: "100%", maxWidth: "540px", maxHeight: "90vh", overflowY: "auto", padding: "20px", display: "grid", gap: "12px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <h3 style={{ margin: 0 }}>{carrierForm.id ? "Edit Carrier & Smart Routing" : "Connect Carrier"}</h3>
-              <button type="button" className="shopifyRowBtn" onClick={() => setCarrierModalOpen(false)}><X size={14} /></button>
+              <button type="button" className="shopifyRowBtn" aria-label="Close modal" onClick={() => setCarrierModalOpen(false)}><X size={14} /></button>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
               <label className="shopifyFieldLabel">Display Name *
@@ -835,6 +875,9 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
               <label className="shopifyFieldLabel">Adapter Provider
                 <select className="shopifyInput" value={carrierForm.provider} onChange={(e) => setCarrierForm((p) => ({ ...p, provider: e.target.value }))}>
                   <option value="postex">PostEx</option>
+                  <option value="tcs">TCS Express</option>
+                  <option value="leopards">Leopards Courier</option>
+                  <option value="trax">Trax Logistics</option>
                   <option value="manual">Manual / Custom Rider</option>
                 </select>
               </label>
@@ -844,10 +887,16 @@ export default function ShippingHubWorkspace({ initialTab = "awaiting" }) {
                   <option value="paused">Paused</option>
                 </select>
               </label>
-              <label className="shopifyFieldLabel">API Token (optional)
+              <label className="shopifyFieldLabel">API Key / Token
                 <input className="shopifyInput" type="password" placeholder="Leave blank to keep existing" value={carrierForm.token} onChange={(e) => setCarrierForm((p) => ({ ...p, token: e.target.value }))} />
               </label>
+              <label className="shopifyFieldLabel">API Secret / Password (TCS / Leopards)
+                <input className="shopifyInput" type="password" placeholder="Optional" value={carrierForm.apiSecret} onChange={(e) => setCarrierForm((p) => ({ ...p, apiSecret: e.target.value }))} />
+              </label>
             </div>
+            <label style={{ display: "flex", gap: "6px", alignItems: "center", fontSize: "13px", color: "#2d3444" }}>
+              <input type="checkbox" checked={carrierForm.sandbox} onChange={(e) => setCarrierForm((p) => ({ ...p, sandbox: e.target.checked }))} /> Enable Sandbox Mode (test AWB booking without calling live courier API)
+            </label>
             <label className="shopifyFieldLabel">Covered Cities (comma-separated, leave empty for all)
               <input className="shopifyInput" placeholder="Karachi, Lahore, Islamabad" value={carrierForm.coveredCities} onChange={(e) => setCarrierForm((p) => ({ ...p, coveredCities: e.target.value }))} />
             </label>

@@ -834,11 +834,17 @@ export class Phase3AnalyticsAndFinanceController {
           totalDiscounts += disc;
 
           const items = itemsByOrder.get(o.id) || [];
-          const orderCogs = items.reduce((s, it) => {
+          const itemComputedCogs = items.reduce((s, it) => {
             const p = it.productId ? prodMap.get(it.productId) : undefined;
             const unitCost = it.unitCostMinor > 0 ? it.unitCostMinor : p?.costTotalMinor || 0;
             return s + toBase(unitCost * it.quantity, o.currencyCode);
           }, 0);
+          const orderCogs =
+            o.cogsSnapshotMinor !== null &&
+            o.cogsSnapshotMinor !== undefined &&
+            (o.cogsSnapshotMinor > 0 || itemComputedCogs === 0)
+              ? toBase(o.cogsSnapshotMinor, o.currencyCode)
+              : itemComputedCogs;
 
           const stl = settlementByOrder.get(o.id);
           const courierFee = stl

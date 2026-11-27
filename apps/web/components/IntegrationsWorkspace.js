@@ -9,14 +9,14 @@ export default function IntegrationsWorkspace() {
   const tenant = useTenant();
   const [integrations, setIntegrations] = useState([]);
   const [apiKeys, setApiKeys] = useState([]);
-  const [platform, setPlatform] = useState("shopify");
+  const [platform, setPlatform] = useState("custom_headless");
   const [externalDomain, setExternalDomain] = useState("");
   const [accessToken, setAccessToken] = useState("");
-  const [apiSecret, setApiSecret] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
   const [keyName, setKeyName] = useState("");
   const [revealedKey, setRevealedKey] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
+  const [statusTone, setStatusTone] = useState("info");
   const [busy, setBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -26,11 +26,11 @@ export default function IntegrationsWorkspace() {
         apiFetch("/api/v1/api-keys"),
       ]);
       if (intRes.ok) {
-        const d = await intRes.json();
+        const d = await intRes.json().catch(() => ({}));
         setIntegrations(d.integrations || []);
       }
       if (keysRes.ok) {
-        const d = await keysRes.json();
+        const d = await keysRes.json().catch(() => ({}));
         setApiKeys(d.apiKeys || []);
       }
     } catch {}
@@ -44,11 +44,9 @@ export default function IntegrationsWorkspace() {
     e.preventDefault();
     setBusy(true);
     setStatusMessage("");
+    setStatusTone("info");
     try {
-      const credentials =
-        platform === "woocommerce"
-          ? { consumerKey: accessToken, consumerSecret: apiSecret, webhookSecret }
-          : { accessToken, webhookSecret };
+      const credentials = { accessToken, webhookSecret };
 
       const res = await apiFetch("/api/v1/integrations/connect", {
         method: "POST",
@@ -60,18 +58,19 @@ export default function IntegrationsWorkspace() {
           credentials,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(extractApiError(data, "Failed to connect integration."));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Failed to connect channel."));
+      setStatusTone("success");
       setStatusMessage(
         data.verified
-          ? `Connected ${platform} (${data.shopName || externalDomain}). Credentials encrypted with AES-256-GCM.`
-          : `Saved ${platform}, verification warning: ${extractApiError(data, "Check credentials")}`,
+          ? `Connected ${platform === "native" ? "Native Direct Store" : "Custom Headless Storefront"} (${data.shopName || externalDomain || "Direct"}). Credentials encrypted with AES-256-GCM.`
+          : `Saved channel configuration${data?.error ? `: ${extractApiError(data, "Verify credentials")}` : "."}`,
       );
       setAccessToken("");
-      setApiSecret("");
       setWebhookSecret("");
       await loadAll();
     } catch (err) {
+      setStatusTone("error");
       setStatusMessage(err.message);
     } finally {
       setBusy(false);
@@ -80,14 +79,19 @@ export default function IntegrationsWorkspace() {
 
   async function handleSync(id) {
     setBusy(true);
+    setStatusMessage("");
     try {
       const res = await apiFetch(`/api/v1/integrations/${id}/sync`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ entities: ["products", "orders", "customers"] }),
       });
-      const data = await res.json();
-      setStatusMessage(res.ok ? `Sync job #${data.jobId} queued in BullMQ worker.` : extractApiError(data, "Sync request failed."));
+      const data = await res.json().catch(() => ({}));
+      setStatusTone(res.ok ? "success" : "error");
+      setStatusMessage(res.ok ? `Sync job #${data.jobId} queued in worker.` : extractApiError(data, "Sync request failed."));
+    } catch (err) {
+      setStatusTone("error");
+      setStatusMessage(err?.message || "Sync request failed.");
     } finally {
       setBusy(false);
     }
@@ -104,17 +108,21 @@ export default function IntegrationsWorkspace() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: keyName.trim(), storeId: tenant?.activeStore?.id || null }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        setStatusTone("error");
         setStatusMessage(extractApiError(data, "Unable to create API key."));
         return;
       }
       if (data.apiKey?.secretKeyOnce) {
         setRevealedKey(data.apiKey.secretKeyOnce);
         setKeyName("");
+        setStatusTone("success");
+        setStatusMessage("Scoped API key generated. Copy it below — it is shown once.");
         await loadAll();
       }
     } catch (err) {
+      setStatusTone("error");
       setStatusMessage(err?.message || "Unable to create API key.");
     } finally {
       setBusy(false);
@@ -122,123 +130,125 @@ export default function IntegrationsWorkspace() {
   }
 
   async function handleRevokeKey(id) {
-    await apiFetch(`/api/v1/api-keys/${id}`, { method: "DELETE" });
-    await loadAll();
+    try {
+      const res = await apiFetch(`/api/v1/api-keys/${id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setStatusTone("error");
+        setStatusMessage(extractApiError(data, "Unable to revoke API key."));
+        return;
+      }
+      await loadAll();
+    } catch (err) {
+      setStatusTone("error");
+      setStatusMessage(err?.message || "Unable to revoke API key.");
+    }
   }
 
   const cardStyle = {
-    background: "#fff",
-    border: "1px solid #e2e8f0",
-    borderRadius: "10px",
-    padding: "18px",
-    marginBottom: "18px",
+    background: "#ffffff",
+    border: "1px solid #e5e8f0",
+    borderRadius: "12px",
+    padding: "20px",
+    marginBottom: "16px",
+    boxShadow: "0 1px 2px rgba(17, 20, 28, 0.03)",
   };
 
   return (
     <div>
       {statusMessage && (
-        <div style={{ padding: "10px 14px", borderRadius: "8px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", marginBottom: "16px", fontSize: "13px" }}>
+        <div
+          style={{
+            padding: "10px 14px",
+            borderRadius: "10px",
+            background: statusTone === "error" ? "#fef2f2" : "#eef2ff",
+            border: statusTone === "error" ? "1px solid #fecaca" : "1px solid #ccd7ff",
+            color: statusTone === "error" ? "#b91c1c" : "#1c39a3",
+            marginBottom: "16px",
+            fontSize: "13px",
+            fontWeight: 550,
+          }}
+        >
           {statusMessage}
         </div>
       )}
 
-      {/* Connect Platform Adapter */}
+      {/* Connect Storefront Channel */}
       <div style={cardStyle}>
-        <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: "8px" }}>
-          <Plug size={17} /> Connect E-Commerce Platform Adapter
+        <h3 style={{ marginTop: 0, marginBottom: "6px", display: "flex", alignItems: "center", gap: "8px", fontSize: "15.5px", color: "#11141c" }}>
+          <Plug size={16} color="#2447c5" /> Connect Direct or Headless Storefront
         </h3>
-        <p style={{ fontSize: "13px", color: "#475569", marginTop: 0 }}>
-          Connect Shopify, WooCommerce, Custom Headless websites, or operate directly via Native Direct Store. All tokens are encrypted at rest with AES-256-GCM.
+        <p style={{ fontSize: "13px", color: "#5a6376", marginTop: 0, marginBottom: "14px", lineHeight: 1.5 }}>
+          Operate directly via CommerceOS Native Storefront or connect a custom headless website / mobile app over REST &amp; signed webhooks. All credentials are encrypted at rest with AES-256-GCM.
         </p>
 
-        <form onSubmit={handleConnect} style={{ display: "grid", gap: "10px" }}>
+        <form onSubmit={handleConnect} style={{ display: "grid", gap: "12px" }}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-            <label style={{ fontSize: "12px", display: "flex", flexDirection: "column", gap: "4px" }}>
-              Platform Adapter
+            <label style={{ fontSize: "12px", fontWeight: 600, color: "#2d3444", display: "flex", flexDirection: "column", gap: "5px" }}>
+              Channel Mode
               <select
                 value={platform}
                 onChange={(e) => setPlatform(e.target.value)}
-                style={{ padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+                className="shopifySelect"
+                style={{ padding: "8px 10px" }}
               >
-                <option value="shopify">Shopify (GraphQL Admin API)</option>
-                <option value="woocommerce">WooCommerce (REST v3)</option>
-                <option value="custom_headless">Custom / Headless Storefront</option>
+                <option value="custom_headless">Custom / Headless Storefront (REST + Webhooks)</option>
                 <option value="native">Native Direct Store</option>
               </select>
             </label>
-            <label style={{ fontSize: "12px", display: "flex", flexDirection: "column", gap: "4px" }}>
-              Store Domain / URL
+            <label style={{ fontSize: "12px", fontWeight: 600, color: "#2d3444", display: "flex", flexDirection: "column", gap: "5px" }}>
+              Storefront Domain / URL
               <input
                 value={externalDomain}
                 onChange={(e) => setExternalDomain(e.target.value)}
-                placeholder={platform === "shopify" ? "brand.myshopify.com" : "https://shop.example.com"}
-                style={{ padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+                placeholder="https://shop.yourbrand.com"
+                className="shopifyInput"
+                style={{ padding: "8px 10px" }}
               />
             </label>
           </div>
 
           {platform !== "native" && (
-            <div style={{ display: "grid", gridTemplateColumns: platform === "woocommerce" ? "1fr 1fr 1fr" : "1fr 1fr", gap: "10px" }}>
-              <label style={{ fontSize: "12px", display: "flex", flexDirection: "column", gap: "4px" }}>
-                {platform === "woocommerce" ? "Consumer Key" : "Admin Access Token"}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+              <label style={{ fontSize: "12px", fontWeight: 600, color: "#2d3444", display: "flex", flexDirection: "column", gap: "5px" }}>
+                Storefront Access Token
                 <input
                   type="password"
                   value={accessToken}
                   onChange={(e) => setAccessToken(e.target.value)}
                   placeholder="Encrypted on save"
-                  style={{ padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+                  className="shopifyInput"
+                  style={{ padding: "8px 10px" }}
                 />
               </label>
-              {platform === "woocommerce" && (
-                <label style={{ fontSize: "12px", display: "flex", flexDirection: "column", gap: "4px" }}>
-                  Consumer Secret
-                  <input
-                    type="password"
-                    value={apiSecret}
-                    onChange={(e) => setApiSecret(e.target.value)}
-                    placeholder="cs_..."
-                    style={{ padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
-                  />
-                </label>
-              )}
-              <label style={{ fontSize: "12px", display: "flex", flexDirection: "column", gap: "4px" }}>
+              <label style={{ fontSize: "12px", fontWeight: 600, color: "#2d3444", display: "flex", flexDirection: "column", gap: "5px" }}>
                 Webhook Signing Secret (HMAC)
                 <input
                   type="password"
                   value={webhookSecret}
                   onChange={(e) => setWebhookSecret(e.target.value)}
                   placeholder="whsec_..."
-                  style={{ padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+                  className="shopifyInput"
+                  style={{ padding: "8px 10px" }}
                 />
               </label>
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={busy}
-            style={{
-              justifySelf: "start",
-              padding: "8px 16px",
-              borderRadius: "7px",
-              border: "none",
-              background: "#173d29",
-              color: "#fff",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            {busy ? "Verifying..." : "Verify & Connect Adapter"}
+          <button type="submit" disabled={busy} className="shopifyBtnPrimary" style={{ justifySelf: "start" }}>
+            {busy ? "Verifying..." : "Verify & Save Channel"}
           </button>
         </form>
       </div>
 
-      {/* Connected Integrations */}
+      {/* Connected Channels */}
       <div style={cardStyle}>
-        <h3 style={{ marginTop: 0 }}>Connected Store Channels ({integrations.length})</h3>
+        <h3 style={{ marginTop: 0, marginBottom: "10px", fontSize: "15.5px", color: "#11141c" }}>
+          Connected Store Channels ({integrations.length})
+        </h3>
         {integrations.length === 0 ? (
-          <p style={{ fontSize: "13px", color: "#64748b" }}>
-            No external channel connected yet. Your store is operating in <strong>Native Direct Mode</strong>.
+          <p style={{ fontSize: "13px", color: "#5a6376", margin: 0 }}>
+            No external channel configured yet. Your store is operating cleanly in <strong>Native Direct Mode</strong>.
           </p>
         ) : (
           <div style={{ display: "grid", gap: "10px" }}>
@@ -249,17 +259,18 @@ export default function IntegrationsWorkspace() {
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
+                  gap: "10px",
                   padding: "12px",
-                  borderRadius: "8px",
-                  background: "#f8fafc",
-                  border: "1px solid #e2e8f0",
+                  borderRadius: "10px",
+                  background: "#f4f6fb",
+                  border: "1px solid #e5e8f0",
                 }}
               >
-                <div>
-                  <strong style={{ textTransform: "capitalize" }}>{intg.platform}</strong>{" "}
-                  <span style={{ fontSize: "12px", color: "#64748b" }}>{intg.externalDomain || "Direct"}</span>
-                  <div style={{ fontSize: "11px", color: "#0f766e", marginTop: "3px" }}>
-                    <CheckCircle2 size={11} style={{ verticalAlign: "middle" }} /> Status: {intg.status} · Webhook URL:{" "}
+                <div style={{ minWidth: 0 }}>
+                  <strong style={{ textTransform: "capitalize", color: "#11141c" }}>{String(intg.platform || "native").replaceAll("_", " ")}</strong>{" "}
+                  <span style={{ fontSize: "12px", color: "#5a6376" }}>{intg.externalDomain || "Direct"}</span>
+                  <div style={{ fontSize: "11.5px", color: "#2447c5", marginTop: "3px", wordBreak: "break-all" }}>
+                    <CheckCircle2 size={11} style={{ verticalAlign: "middle" }} /> Status: {intg.status} · Webhook:{" "}
                     <code>/api/v1/webhooks/commerce/{intg.platform}/{intg.storeId}</code>
                   </div>
                 </div>
@@ -267,17 +278,8 @@ export default function IntegrationsWorkspace() {
                   type="button"
                   onClick={() => handleSync(intg.id)}
                   disabled={busy}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "5px",
-                    padding: "6px 12px",
-                    borderRadius: "6px",
-                    border: "1px solid #cbd5e1",
-                    background: "#fff",
-                    cursor: "pointer",
-                    fontSize: "12px",
-                  }}
+                  className="shopifyRowBtn"
+                  style={{ display: "inline-flex", alignItems: "center", gap: "5px", whiteSpace: "nowrap" }}
                 >
                   <RefreshCw size={13} /> Sync Now
                 </button>
@@ -289,17 +291,17 @@ export default function IntegrationsWorkspace() {
 
       {/* Scoped API Keys for Custom / Headless Storefronts */}
       <div style={cardStyle}>
-        <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: "8px" }}>
-          <KeyRound size={17} /> Scoped Headless Storefront API Keys
+        <h3 style={{ marginTop: 0, marginBottom: "6px", display: "flex", alignItems: "center", gap: "8px", fontSize: "15.5px", color: "#11141c" }}>
+          <KeyRound size={16} color="#2447c5" /> Scoped Headless Storefront API Keys
         </h3>
-        <p style={{ fontSize: "13px", color: "#475569", marginTop: 0 }}>
-          Generate tenant- and store-scoped Bearer keys (<code>Authorization: Bearer cos_live_...</code>) for custom websites or mobile apps to push orders and pull inventory.
+        <p style={{ fontSize: "13px", color: "#5a6376", marginTop: 0, marginBottom: "14px", lineHeight: 1.5 }}>
+          Generate tenant- and store-scoped Bearer keys (<code>Authorization: Bearer cos_live_...</code>) for custom websites or mobile apps to push orders and read inventory.
         </p>
 
         {revealedKey && (
-          <div style={{ padding: "12px", borderRadius: "8px", background: "#fefce8", border: "1px solid #fde047", marginBottom: "12px", fontSize: "12px" }}>
+          <div style={{ padding: "12px", borderRadius: "8px", background: "#fffbeb", border: "1px solid #fde68a", marginBottom: "12px", fontSize: "12px", color: "#92400e" }}>
             <strong>Copy this key now — it will never be shown again:</strong>
-            <div style={{ marginTop: "6px", fontFamily: "monospace", wordBreak: "break-all" }}>{revealedKey}</div>
+            <div style={{ marginTop: "6px", fontFamily: "monospace", wordBreak: "break-all", color: "#11141c", fontWeight: 600 }}>{revealedKey}</div>
           </div>
         )}
 
@@ -308,45 +310,46 @@ export default function IntegrationsWorkspace() {
             value={keyName}
             onChange={(e) => setKeyName(e.target.value)}
             placeholder="e.g. Custom Next.js Storefront Key"
-            style={{ flex: 1, padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+            className="shopifyInput"
+            style={{ flex: 1, padding: "8px 10px" }}
           />
-          <button
-            type="submit"
-            disabled={busy}
-            style={{ padding: "8px 14px", borderRadius: "6px", border: "none", background: "#173d29", color: "#fff", fontWeight: 600, cursor: "pointer" }}
-          >
+          <button type="submit" disabled={busy} className="shopifyBtnPrimary">
             Generate Key
           </button>
         </form>
 
-        {apiKeys.map((k) => (
-          <div
-            key={k.id}
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              padding: "8px 12px",
-              borderBottom: "1px solid #f1f5f9",
-              fontSize: "13px",
-            }}
-          >
-            <div>
-              <strong>{k.name}</strong> · <code>{k.keyPrefix}...</code>
-              <span style={{ marginLeft: "8px", fontSize: "11px", color: "#64748b" }}>
-                <Shield size={11} style={{ verticalAlign: "middle" }} /> {(k.scopes || []).join(", ")}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleRevokeKey(k.id)}
-              style={{ background: "none", border: "none", color: "#dc2626", cursor: "pointer" }}
-              title="Revoke API Key"
+        {apiKeys.length === 0 ? (
+          <p style={{ fontSize: "12.5px", color: "#8a93a6", margin: 0 }}>No active API keys issued yet.</p>
+        ) : (
+          apiKeys.map((k) => (
+            <div
+              key={k.id}
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: "9px 12px",
+                borderBottom: "1px solid #e5e8f0",
+                fontSize: "13px",
+              }}
             >
-              <Trash2 size={15} />
-            </button>
-          </div>
-        ))}
+              <div>
+                <strong style={{ color: "#11141c" }}>{k.name}</strong> · <code>{k.keyPrefix}...</code>
+                <span style={{ marginLeft: "8px", fontSize: "11px", color: "#5a6376" }}>
+                  <Shield size={11} style={{ verticalAlign: "middle" }} /> {(k.scopes || []).join(", ")}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleRevokeKey(k.id)}
+                style={{ background: "none", border: "none", color: "#dc2626", cursor: "pointer", padding: "4px" }}
+                title="Revoke API Key"
+              >
+                <Trash2 size={15} />
+              </button>
+            </div>
+          ))
+        )}
       </div>
     </div>
   );

@@ -7,12 +7,14 @@ import pino from "pino";
 import postgres from "postgres";
 import {
   assertSafeExternalUrlAsync,
+  decryptCreds,
   processCourierSync,
   processMaintenance,
   processNotificationEmail,
   processOutboundWebhook,
   WorkerDeps,
 } from "./processors/worker-handlers";
+import { startWorkerHealthServer } from "./health-server";
 
 function encryptForWorker(payload: Record<string, unknown>): string {
   const raw =
@@ -475,4 +477,69 @@ test("processMaintenance runs parameterized cleanup across all 7 targets and ret
   assert.ok(queries.some((q) => q.text.includes("DELETE FROM pixel_events") && q.params[0] === 90));
   assert.ok(queries.some((q) => q.text.includes("DELETE FROM webhook_deliveries") && q.params[0] === 30));
   assert.ok(queries.some((q) => q.text.includes("DELETE FROM notifications") && q.params[0] === 90));
+});
+
+test("decryptCreds rejects tampered ciphertext, invalid format parts, and truncated AES-GCM auth tags", () => {
+  const valid = encryptForWorker({ apiToken: "secret-123" });
+  assert.deepEqual(decryptCreds(valid), { apiToken: "secret-123" });
+  assert.deepEqual(decryptCreds(null), {});
+
+  const parts = valid.split(":");
+  // Tampered auth tag (too short -> <16 bytes)
+  const shortTag = `${parts[0]}:${parts[1]}:${Buffer.from("short").toString("base64url")}:${parts[3]}`;
+  assert.throws(() => decryptCreds(shortTag), /tag length/i);
+
+  // Unsupported format
+  assert.throws(() => decryptCreds("v1:onlythree"), /format/i);
+
+  // Tampered ciphertext fails GCM authentication
+  const tampered = `${parts[0]}:${parts[1]}:${parts[2]}:${parts[3].slice(0, -2)}AA`;
+  assert.throws(() => decryptCreds(tampered));
+});
+
+test("startWorkerHealthServer serves /health, /ready (200/503), and /unknown (404)", async () => {
+  const disabled = await startWorkerHealthServer({
+    port: -1,
+    checkReady: async () => ({ ok: true }),
+    getStats: () => ({}),
+  });
+  assert.equal(disabled.port, 0);
+  await disabled.close();
+
+  let ready = true;
+  const server = await startWorkerHealthServer({
+    port: 0,
+    host: "127.0.0.1",
+    checkReady: async () => ({
+      ok: ready,
+      details: { database: ready ? "ok" : "error", redis: "ok" },
+    }),
+    getStats: () => ({ concurrency: 5 }),
+  });
+  assert.ok(server.port > 0);
+
+  try {
+    const healthRes = await fetch(`http://127.0.0.1:${server.port}/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(healthJson.status, "ok");
+    assert.equal(healthJson.service, "commerce-os-worker");
+    assert.equal(healthJson.concurrency, 5);
+
+    const readyRes = await fetch(`http://127.0.0.1:${server.port}/ready`);
+    assert.equal(readyRes.status, 200);
+    const readyJson = (await readyRes.json()) as Record<string, unknown>;
+    assert.equal(readyJson.status, "ready");
+
+    ready = false;
+    const degradedRes = await fetch(`http://127.0.0.1:${server.port}/ready`);
+    assert.equal(degradedRes.status, 503);
+    const degradedJson = (await degradedRes.json()) as Record<string, unknown>;
+    assert.equal(degradedJson.status, "not_ready");
+
+    const notFoundRes = await fetch(`http://127.0.0.1:${server.port}/unknown`);
+    assert.equal(notFoundRes.status, 404);
+  } finally {
+    await server.close();
+  }
 });

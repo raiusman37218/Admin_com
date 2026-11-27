@@ -384,7 +384,7 @@ export default function CategoriesWorkspace({
               onClick={() => setSearchQuery("")}
               style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0 }}
             >
-              <X size={14} color="#8a9c90" />
+              <X size={14} color="#8a93a6" />
             </button>
           )}
         </div>
@@ -845,7 +845,7 @@ export default function CategoriesWorkspace({
                             height: 36,
                             borderRadius: 6,
                             objectFit: "cover",
-                            border: "1px solid #dce4dd",
+                            border: "1px solid #e5e8f0",
                           }}
                           onError={(e) => {
                             e.currentTarget.src = "/brand-mark.svg";
@@ -1190,8 +1190,8 @@ export function CategoryEditModal({ category, mainCategories = [], onClose, onSa
                     height: 60,
                     borderRadius: 8,
                     objectFit: "cover",
-                    border: "1px solid #dce4dd",
-                    background: "#f8faf8",
+                    border: "1px solid #e5e8f0",
+                    background: "#fafafc",
                   }}
                   onError={() => setImageTestError("Image failed to load. Check URL format.")}
                 />

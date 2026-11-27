@@ -1,0 +1,30 @@
+{
+  admin off
+  email {$ACME_EMAIL:ops@yourdomain.com}
+}
+
+{$DOMAIN_NAME:localhost} {
+  encode zstd gzip
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    -Server
+  }
+
+  # Disable response buffering for long-lived Server-Sent Events streams
+  @sse path /api/v1/stream
+  reverse_proxy @sse web:3000 {
+    flush_interval -1
+    transport http {
+      read_timeout 3600s
+    }
+  }
+
+  reverse_proxy web:3000 {
+    header_up X-Real-IP {remote_host}
+    header_up X-Forwarded-Proto {scheme}
+  }
+}

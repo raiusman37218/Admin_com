@@ -8,6 +8,7 @@ import postgres from "postgres";
 import pino from "pino";
 import {
   isCancelledOrderStatus,
+  isPlaceholderSecret,
   normalizeCourierStatusText,
   RealtimeTenantEvent,
 } from "@commerce-os/shared";
@@ -52,10 +53,7 @@ function isPrivateIpAddress(ip: string): boolean {
 
 function getMasterKey(): Buffer {
   const raw = process.env.ENCRYPTION_MASTER_KEY || "";
-  if (
-    process.env.NODE_ENV === "production" &&
-    (!raw || raw.startsWith("0123456789abcdef"))
-  ) {
+  if (process.env.NODE_ENV === "production" && isPlaceholderSecret(raw)) {
     throw new Error("Production worker requires a strong ENCRYPTION_MASTER_KEY.");
   }
   const effective =

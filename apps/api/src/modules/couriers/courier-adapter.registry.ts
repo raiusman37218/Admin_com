@@ -1,6 +1,9 @@
 import { BadRequestException, Injectable } from "@nestjs/common";
 import { CourierProviderAdapter, CourierProviderType } from "@commerce-os/shared";
 import { PostExCourierAdapter } from "./adapters/postex.adapter";
+import { TcsCourierAdapter } from "./adapters/tcs.adapter";
+import { LeopardsCourierAdapter } from "./adapters/leopards.adapter";
+import { TraxCourierAdapter } from "./adapters/trax.adapter";
 import { ManualCourierAdapter } from "./adapters/manual.adapter";
 
 @Injectable()
@@ -9,10 +12,16 @@ export class CourierAdapterRegistry {
 
   constructor(
     postex: PostExCourierAdapter,
+    tcs: TcsCourierAdapter,
+    leopards: LeopardsCourierAdapter,
+    trax: TraxCourierAdapter,
     manual: ManualCourierAdapter,
   ) {
     this.adapters = new Map<CourierProviderType, CourierProviderAdapter>([
       [postex.provider, postex],
+      [tcs.provider, tcs],
+      [leopards.provider, leopards],
+      [trax.provider, trax],
       [manual.provider, manual],
     ]);
   }

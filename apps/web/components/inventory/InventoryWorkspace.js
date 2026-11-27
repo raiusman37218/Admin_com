@@ -912,8 +912,8 @@ export default function InventoryWorkspace({
     setProductionBatchesLoading(true);
     try {
       const response = await apiFetch("/api/v1/inventory/production-batches", { cache: "no-store" });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Unable to load production batches.");
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(extractApiError(result, "Unable to load production batches."));
       setProductionBatches(result.batches || []);
     } catch {
       setProductionBatches([]);
@@ -1011,7 +1011,7 @@ export default function InventoryWorkspace({
     apiFetch("/api/v1/inventory/projection", { cache: "no-store" })
       .then((response) => response.json().then((result) => ({ ok: response.ok, result })))
       .then(({ ok, result }) => {
-        if (!ok) throw new Error(result.error || "Unable to load finance assumptions.");
+        if (!ok) throw new Error(extractApiError(result, "Unable to load finance assumptions."));
         if (active) {
           setProjectionTransactions(result.transactions || []);
           setProjectionPostex(result.postex || { setupAvailable: false, payments: [], batches: [], items: [], summary: {} });
@@ -1061,7 +1061,7 @@ export default function InventoryWorkspace({
     apiFetch("/api/v1/inventory/resources", { cache: "no-store" })
       .then((response) => response.json().then((result) => ({ ok: response.ok, result })))
       .then(({ ok, result }) => {
-        if (!ok) throw new Error(result.error || "Unable to load sources and materials.");
+        if (!ok) throw new Error(extractApiError(result, "Unable to load sources and materials."));
         const remoteSources = result.sources || [];
         const remoteMaterials = result.materials || [];
         const fallbackSources = Array.isArray(localFallback.sources) ? localFallback.sources : [];
@@ -1149,13 +1149,13 @@ export default function InventoryWorkspace({
   }, 0);
 
   const inventoryStockVisual = [
-    { label: "Healthy", value: inStockCount, color: "#1d6840" },
+    { label: "Healthy", value: inStockCount, color: "#2447c5" },
     { label: "Low stock", value: low, color: "#d08a18" },
     { label: "Out of stock", value: out, color: "#b73543" },
   ].filter((item) => item.value > 0);
 
   const inventoryValueVisual = [
-    { label: "Stock cost value", value: stockCostValue, color: "#1d6840" },
+    { label: "Stock cost value", value: stockCostValue, color: "#2447c5" },
     { label: "COGS sold", value: cogsSold, color: "#4777a8" },
     { label: "Stock purchase cash", value: stockPurchaseCash, color: "#c78b2b" },
     { label: "Restock cash required", value: restockCashRequired, color: "#b73543" },
@@ -1648,7 +1648,7 @@ export default function InventoryWorkspace({
               style={{
                 padding: "8px 12px",
                 borderRadius: "8px",
-                border: "1px solid #d4e0d6",
+                border: "1px solid #d1d6e2",
                 fontSize: "12.5px",
                 fontWeight: 600,
                 color: "#163022",
@@ -2819,7 +2819,7 @@ function InventoryDialog({ products = [], productChoice, setProductChoice, onClo
           )}
 
           {/* Mode Switcher */}
-          <div style={{ display: "flex", gap: "8px", margin: "14px 0 10px", background: "#edf3ee", padding: "3px", borderRadius: "8px" }}>
+          <div style={{ display: "flex", gap: "8px", margin: "14px 0 10px", background: "#eef2ff", padding: "3px", borderRadius: "8px" }}>
             <button
               type="button"
               onClick={() => setMode("adjust")}
@@ -2898,7 +2898,7 @@ function InventoryDialog({ products = [], productChoice, setProductChoice, onClo
             style={{
               padding: "10px 14px",
               margin: "12px 0 16px",
-              background: "#eef6f0",
+              background: "#eef2ff",
               border: "1px solid #cce5d4",
               borderRadius: "8px",
               display: "flex",

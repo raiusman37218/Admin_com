@@ -11,6 +11,7 @@ import {
   KeyRound,
   Loader2,
   Mail,
+  Palette,
   Plus,
   RefreshCw,
   Shield,
@@ -22,10 +23,13 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { apiFetch } from "../../lib/apiClient";
+import { apiFetch, extractApiError } from "../../lib/apiClient";
 import { useTenant } from "../../lib/tenantContext";
 import { DEFAULT_STORE_SETTINGS } from "../../data/storeSettings";
 import BackendHealthPanel from "./BackendHealthPanel";
+import BillingSettingsPanel from "./BillingSettingsPanel";
+import StorefrontHubPanel from "./StorefrontHubPanel";
+import BrandingWhiteLabelPanel from "./BrandingWhiteLabelPanel";
 
 const CURRENCIES = ["USD", "EUR", "GBP", "PKR", "AED", "SAR", "INR", "CAD", "AUD"];
 const TIMEZONES = ["UTC", "America/New_York", "America/Los_Angeles", "Europe/London", "Europe/Berlin", "Asia/Dubai", "Asia/Karachi", "Asia/Kolkata", "Asia/Singapore"];
@@ -33,7 +37,11 @@ const TIMEZONES = ["UTC", "America/New_York", "America/Los_Angeles", "Europe/Lon
 export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) {
   const tenant = useTenant();
   const [activeTab, setActiveTab] = useState(() => {
-    const map = { Store: "store", Tracking: "tracking", Users: "team", System: "health" };
+    const map = { Store: "store", Tracking: "tracking", Users: "team", System: "health", Billing: "billing" };
+    if (typeof window !== "undefined") {
+      const urlTab = new URLSearchParams(window.location.search).get("tab");
+      if (urlTab) return map[urlTab] || urlTab;
+    }
     return map[initialTab] || initialTab || "workspace";
   });
 
@@ -225,8 +233,8 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
           featureFlags,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to update workspace settings.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to update workspace settings."));
       await tenant.refreshContext();
       setNotice("Workspace settings and feature modules saved.");
     } catch (err) {
@@ -255,8 +263,8 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
           }),
         });
         if (!sRes.ok) {
-          const sErr = await sRes.json();
-          throw new Error(sErr.error || "Unable to update store metadata.");
+          const sErr = await sRes.json().catch(() => ({}));
+          throw new Error(extractApiError(sErr, "Unable to update store metadata."));
         }
       }
 
@@ -265,8 +273,8 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ settings: storeSettings }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to save store preferences.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to save store preferences."));
       await tenant.refreshContext();
       setNotice("Store configuration saved.");
     } catch (err) {
@@ -293,8 +301,8 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
           storeIds: inviteStoreIds,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to create invitation.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to create invitation."));
       setInviteEmail("");
       setInviteName("");
       setInviteStoreIds([]);
@@ -326,8 +334,8 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
           roleSlug: directRoleSlug,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to create member.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to create member."));
       setDirectName("");
       setDirectEmail("");
       setDirectPassword("");
@@ -349,8 +357,8 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to update team member.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to update team member."));
       setNotice("Member access updated.");
       await loadTeamAndRoles();
     } catch (err) {
@@ -398,8 +406,8 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: newRoleName.trim(), permissions: newRolePerms }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to create custom role.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(data, "Unable to create custom role."));
       setNewRoleName("");
       setNotice(`Custom role "${data.role.name}" created.`);
       await loadTeamAndRoles();
@@ -412,9 +420,9 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
 
   async function handleDeleteRole(roleId) {
     const res = await apiFetch(`/api/v1/team/roles/${roleId}`, { method: "DELETE" });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setError(data.error || "Unable to delete role.");
+      setError(extractApiError(data, "Unable to delete role."));
       return;
     }
     setNotice("Custom role deleted.");
@@ -479,17 +487,40 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
     }
   }
 
-  const tabs = [
-    { id: "workspace", label: "Workspace", icon: Building2 },
-    { id: "store", label: "Active Store", icon: Store },
-    { id: "payments", label: "Payments & COD", icon: CreditCard },
-    { id: "shipping", label: "Shipping Defaults", icon: Truck },
-    { id: "tracking", label: "Meta Pixel & CAPI", icon: Target },
-    { id: "team", label: "Team & Invites", icon: Users },
-    { id: "roles", label: "Roles & RBAC", icon: Shield },
-    { id: "api-keys", label: "API Keys", icon: KeyRound },
-    { id: "audit", label: "Audit Logs", icon: History },
-    { id: "health", label: "System Health", icon: Activity },
+  const tabGroups = [
+    {
+      label: "General",
+      items: [
+        { id: "workspace", label: "Workspace", icon: Building2 },
+        { id: "store", label: "Active Store", icon: Store },
+        { id: "branding", label: "Brand & White-Label", icon: Palette },
+      ],
+    },
+    {
+      label: "Commerce",
+      items: [
+        { id: "storefront", label: "Storefront & Links", icon: Store },
+        { id: "billing", label: "Billing & Plan", icon: CreditCard },
+        { id: "payments", label: "Payments & COD", icon: CreditCard },
+        { id: "shipping", label: "Shipping Defaults", icon: Truck },
+        { id: "tracking", label: "Meta Pixel & CAPI", icon: Target },
+      ],
+    },
+    {
+      label: "Organization",
+      items: [
+        { id: "team", label: "Team & Invites", icon: Users },
+        { id: "roles", label: "Roles & RBAC", icon: Shield },
+        { id: "api-keys", label: "API Keys", icon: KeyRound },
+      ],
+    },
+    {
+      label: "System",
+      items: [
+        { id: "audit", label: "Audit Logs", icon: History },
+        { id: "health", label: "System Health", icon: Activity },
+      ],
+    },
   ];
 
   const domainSettings = storeSettings.domainSettings || {};
@@ -497,52 +528,47 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
   const deliverySettings = storeSettings.deliverySettings || {};
 
   return (
-    <div style={{ display: "grid", gap: "18px" }}>
-      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+    <div className="wsScreenStack">
+      <div className="wsPageHeader">
         <div>
-          <h1 style={{ margin: 0, fontSize: "22px", fontWeight: 800, color: "#122a1e" }}>Platform &amp; Store Settings</h1>
-          <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748b" }}>
-            Configure workspace defaults, optional modules, store settings, RBAC permissions, invitations, and audit trails.
-          </p>
+          <h1>Settings</h1>
+          <p>Manage workspace defaults, branding, billing, team access, and store operations.</p>
         </div>
       </div>
 
-      {/* Horizontal Tab Strip */}
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", borderBottom: "1px solid #e2e8e4", paddingBottom: "10px" }}>
-        {tabs.map((t) => {
-          const Icon = t.icon;
-          const active = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => { setError(""); setNotice(""); setActiveTab(t.id); }}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "8px 13px",
-                borderRadius: "8px",
-                border: active ? "1px solid #166534" : "1px solid #d5dfd6",
-                background: active ? "#166534" : "#ffffff",
-                color: active ? "#ffffff" : "#334155",
-                fontSize: "13px",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              <Icon size={14} /> {t.label}
-            </button>
-          );
-        })}
-      </div>
+      <div className="wsSettingsShell">
+        {/* Clean Sticky Vertical Settings Rail (Shopify / Linear style) */}
+        <aside className="wsSettingsRail" aria-label="Settings sections">
+          {tabGroups.map((group) => (
+            <div className="wsSettingsGroup" key={group.label}>
+              <div className="wsSettingsGroupLabel">{group.label}</div>
+              {group.items.map((t) => {
+                const Icon = t.icon;
+                const active = activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`wsSettingsNavBtn ${active ? "isActive" : ""}`}
+                    onClick={() => {
+                      setError("");
+                      setNotice("");
+                      setActiveTab(t.id);
+                    }}
+                  >
+                    <Icon size={15} />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </aside>
 
-      {error && <div className="adminErrorBanner">{error}</div>}
-      {notice && (
-        <div style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: 600 }}>
-          {notice}
-        </div>
-      )}
+        {/* Focused Settings Canvas */}
+        <div className="wsSettingsCanvas">
+          {error && <div className="adminErrorBanner">{error}</div>}
+          {notice && <div className="wsNoticeBanner">{notice}</div>}
 
       {/* 1. WORKSPACE SETTINGS + FEATURE FLAGS */}
       {activeTab === "workspace" && (
@@ -572,15 +598,15 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
             </label>
           </div>
 
-          <div style={{ borderTop: "1px solid #e2e8e4", paddingTop: "16px" }}>
+          <div style={{ borderTop: "1px solid #e6e9f2", paddingTop: "16px" }}>
             <h3 style={{ margin: "0 0 8px", fontSize: "15px", display: "flex", alignItems: "center", gap: "7px" }}>
-              <Sliders size={16} color="#166534" /> Optional SaaS Modules (Feature Flags)
+              <Sliders size={16} color="#2447c5" /> Optional SaaS Modules (Feature Flags)
             </h3>
-            <p style={{ margin: "0 0 12px", fontSize: "12.5px", color: "#64748b" }}>
+            <p style={{ margin: "0 0 12px", fontSize: "12.5px", color: "#5b6478" }}>
               Tailor the platform to your business vertical. Disabled modules stay cleanly hidden from navigation without deleting data.
             </p>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "12px" }}>
-              <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "12px", border: "1px solid #dce4dd", borderRadius: "10px", background: "#f9fbf9", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "12px", border: "1px solid #e6e9f2", borderRadius: "10px", background: "#f8f9fc", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={featureFlags.manufacturingEnabled}
@@ -593,7 +619,7 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
                 </div>
               </label>
 
-              <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "12px", border: "1px solid #dce4dd", borderRadius: "10px", background: "#f9fbf9", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "12px", border: "1px solid #e5e8f0", borderRadius: "10px", background: "#f8f9fc", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={featureFlags.codSettlementsEnabled}
@@ -606,7 +632,7 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
                 </div>
               </label>
 
-              <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "12px", border: "1px solid #dce4dd", borderRadius: "10px", background: "#f9fbf9", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "12px", border: "1px solid #e5e8f0", borderRadius: "10px", background: "#f8f9fc", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={featureFlags.pixelEventsEnabled}
@@ -891,7 +917,7 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
                               {(tenant?.stores || []).map((st) => {
                                 const checked = memberStores.includes(st.id);
                                 return (
-                                  <label key={st.id} style={{ fontSize: "11.5px", display: "inline-flex", alignItems: "center", gap: "4px", padding: "2px 6px", border: "1px solid #d5dfd6", borderRadius: "6px" }}>
+                                  <label key={st.id} style={{ fontSize: "11.5px", display: "inline-flex", alignItems: "center", gap: "4px", padding: "2px 6px", border: "1px solid #e5e8f0", borderRadius: "6px" }}>
                                     <input
                                       type="checkbox"
                                       checked={checked}
@@ -1346,6 +1372,17 @@ export default function SettingsWorkspace({ initialTab = "", onConfirmAction }) 
 
       {/* 9. SYSTEM HEALTH */}
       {activeTab === "health" && <BackendHealthPanel />}
+
+      {/* 10. BILLING & PLAN (CARD + BANK TRANSFER) */}
+      {activeTab === "billing" && <BillingSettingsPanel />}
+
+      {/* 11. HOSTED STOREFRONT, COUPONS & CHECKOUT LINKS */}
+      {activeTab === "storefront" && <StorefrontHubPanel />}
+
+      {/* 12. WHITE-LABEL BRANDING & CUSTOM DOMAIN */}
+      {activeTab === "branding" && <BrandingWhiteLabelPanel />}
+        </div>
+      </div>
     </div>
   );
 }

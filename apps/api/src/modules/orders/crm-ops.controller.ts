@@ -6,6 +6,7 @@ import {
   Delete,
   Get,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -26,6 +27,7 @@ import { CurrentTenant, TenantContext } from "../../common/decorators/current-te
 import { RequirePermissions } from "../../common/decorators/permissions.decorator";
 import { assertStoreAllowed, buildStoreScopeCondition } from "../../common/tenant-scope";
 import { DatabaseService } from "../../db";
+import { CodRiskShieldService, type JevCodAssessment } from "./cod-risk-shield.service";
 import {
   codVerifications,
   customerAddresses,
@@ -45,6 +47,7 @@ import {
   products,
   productVariants,
   refunds,
+  storeCreditTransactions,
   stores,
 } from "../../db/schema";
 
@@ -298,6 +301,7 @@ export class CrmAndOpsController {
     private readonly dbService: DatabaseService,
     private readonly audit: AuditService,
     private readonly crypto: CryptoService,
+    @Optional() private readonly codShield?: CodRiskShieldService,
   ) {}
 
   private async resolveDefaultLocation(tx: TxDb, workspaceId: string, storeId: string) {
@@ -1136,14 +1140,41 @@ export class CrmAndOpsController {
           reasons.push(`Possible duplicate of ${duplicateSibling.orderNumber} within 48h`);
         }
 
+        // Merge persisted TypeSafe Jev COD Risk Shield assessment if evaluated
+        const paySnap = (o.paymentSnapshot || {}) as Record<string, unknown>;
+        const jevShield = (paySnap.jevCodShield || null) as JevCodAssessment | null;
+        if (jevShield?.ok && typeof jevShield.riskScore === "number") {
+          riskScore = Math.round(riskScore * 0.35 + jevShield.riskScore * 0.65);
+          if (jevShield.riskScore >= 55) riskScore = Math.max(riskScore, jevShield.riskScore);
+          for (const jr of jevShield.reasons || []) {
+            if (!reasons.includes(jr)) reasons.unshift(jr);
+          }
+        }
+
         riskScore = Math.max(0, Math.min(100, riskScore));
         const riskLevel = riskScore >= 55 ? "high" : riskScore >= 25 ? "medium" : "low";
         const totalMajor = fromMinorUnits(o.totalMinor, cur);
         const codDueMajor = fromMinorUnits(o.codDueMinor || o.totalMinor, cur);
 
-        const waPhone = String(phone || "").replace(/\D+/g, "");
+        const rawPhone = String(phone || "").trim();
+        const digits = rawPhone.replace(/\D+/g, "");
+        const waPhone = !digits
+          ? ""
+          : rawPhone.startsWith("+") || digits.startsWith("92")
+            ? digits
+            : digits.startsWith("0")
+              ? `92${digits.slice(1)}`
+              : digits.length >= 11
+                ? digits
+                : `92${digits}`;
+
+        const needsLandmarkPrompt =
+          jevShield?.ok &&
+          (jevShield.recommendedAction === "ask_landmark_on_whatsapp" || jevShield.isVagueAddress);
         const waMessage = encodeURIComponent(
-          `Assalam-o-Alaikum ${o.shippingSnapshot?.fullName || "Customer"}, thank you for ordering ${o.orderNumber} (${cur} ${codDueMajor}). Please reply YES to confirm dispatch to ${city || "your address"}.`,
+          needsLandmarkPrompt
+            ? `Assalam-o-Alaikum ${o.shippingSnapshot?.fullName || "Customer"}, thank you for ordering #${o.orderNumber} (${cur} ${codDueMajor}). To help our courier rider deliver smoothly in ${city || "your city"}, please share your exact House/Street number or a nearby Landmark.`
+            : `Assalam-o-Alaikum ${o.shippingSnapshot?.fullName || "Customer"}, thank you for ordering #${o.orderNumber} (${cur} ${codDueMajor}). Please reply YES to confirm dispatch to ${city || "your address"}.`,
         );
 
         return {
@@ -1162,6 +1193,7 @@ export class CrmAndOpsController {
           riskScore,
           riskLevel,
           riskReasons: reasons,
+          jevShield,
           isSuspectedDuplicate: Boolean(duplicateSibling),
           duplicateOfOrderNumber: duplicateSibling?.orderNumber || null,
           attemptsCount: ver?.attemptsCount || 0,
@@ -1187,6 +1219,7 @@ export class CrmAndOpsController {
         rejected: items.filter((i) => i.codStatus === "rejected").length,
         highRisk: items.filter((i) => i.riskLevel === "high" && i.codStatus !== "rejected").length,
         suspectedDuplicates: items.filter((i) => i.isSuspectedDuplicate && i.codStatus !== "rejected").length,
+        aiScanned: items.filter((i) => Boolean(i.jevShield?.ok)).length,
       };
 
       const filtered = items.filter((i) => {
@@ -1208,6 +1241,89 @@ export class CrmAndOpsController {
 
       return { summary, items: filtered };
     });
+  }
+
+  @Post("cod/:orderId/ai-scan")
+  @RequirePermissions("orders:write")
+  async scanCodOrderWithJev(
+    @CurrentTenant() tenant: TenantContext,
+    @Param("orderId") orderId: string,
+  ) {
+    if (!this.codShield) {
+      throw new BadRequestException("COD Risk Shield service is not initialized.");
+    }
+    const assessment = await this.codShield.scanAndPersistOrder(tenant.workspaceId, orderId);
+    if (assessment.ok) {
+      await this.audit.log({
+        workspaceId: tenant.workspaceId,
+        storeId: tenant.storeId ?? null,
+        actorId: tenant.userId,
+        actorRole: tenant.roleSlug,
+        action: "cod.jev_risk_scanned",
+        entityType: "order",
+        entityId: orderId,
+        newValue: {
+          riskScore: assessment.riskScore,
+          riskLevel: assessment.riskLevel,
+          recommendedAction: assessment.recommendedAction,
+        },
+      });
+    }
+    return assessment;
+  }
+
+  @Post("cod/ai-scan-batch")
+  @RequirePermissions("orders:write")
+  async scanPendingCodBatchWithJev(
+    @CurrentTenant() tenant: TenantContext,
+    @Body() body?: { orderIds?: string[]; limit?: number },
+  ) {
+    if (!this.codShield) {
+      throw new BadRequestException("COD Risk Shield service is not initialized.");
+    }
+    const maxScan = Math.max(1, Math.min(12, Number(body?.limit || 8)));
+    const requestedIds = Array.isArray(body?.orderIds) ? body!.orderIds.slice(0, maxScan) : [];
+
+    const candidateIds = await this.dbService.withTenant(tenant.workspaceId, async (tx) => {
+      if (requestedIds.length > 0) return requestedIds;
+      const orderScope = buildStoreScopeCondition(orders.workspaceId, orders.storeId, tenant);
+      const rows = await tx
+        .select()
+        .from(orders)
+        .where(and(orderScope, isNull(orders.archivedAt)))
+        .orderBy(desc(orders.createdAt))
+        .limit(80);
+      return rows
+        .filter((o) => {
+          if (!isCodOrderRow(o) || isCancelledOrderStatus(o.orderStatus)) return false;
+          const snap = (o.paymentSnapshot || {}) as Record<string, unknown>;
+          return !snap.jevCodShield;
+        })
+        .slice(0, maxScan)
+        .map((o) => o.id);
+    });
+
+    const results: Array<{ orderId: string; assessment: JevCodAssessment }> = [];
+    for (const id of candidateIds) {
+      const assessment = await this.codShield.scanAndPersistOrder(tenant.workspaceId, id);
+      results.push({ orderId: id, assessment });
+      if (!assessment.configured) {
+        return {
+          ok: false,
+          configured: false,
+          message: assessment.message,
+          scannedCount: 0,
+          results: [],
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      configured: true,
+      scannedCount: results.filter((r) => r.assessment.ok).length,
+      results,
+    };
   }
 
   @Post("cod/:orderId/action")
@@ -2100,6 +2216,43 @@ export class CrmAndOpsController {
           updatedAt: new Date(),
         })
         .where(eq(orders.id, order.id));
+
+      // Auto-credit customer's Store Credit Wallet when refunding via store_credit
+      const creditCustomerId = rma.customerId || order.customerId;
+      if (input.method === "store_credit" && creditCustomerId) {
+        const lockedCust = await tx.execute(
+          sql`SELECT id, store_credit_balance_minor, loyalty_points_balance
+              FROM customers
+              WHERE id = ${creditCustomerId} AND workspace_id = ${tenant.workspaceId}
+              FOR UPDATE`,
+        );
+        const cRow = lockedCust[0] as
+          | { id: string; store_credit_balance_minor: number | string; loyalty_points_balance: number | string }
+          | undefined;
+        if (cRow) {
+          const nextCredit = Number(cRow.store_credit_balance_minor || 0) + amountMinor;
+          const curPoints = Number(cRow.loyalty_points_balance || 0);
+          await tx
+            .update(customers)
+            .set({ storeCreditBalanceMinor: nextCredit, updatedAt: new Date() })
+            .where(eq(customers.id, cRow.id));
+          await tx.insert(storeCreditTransactions).values({
+            workspaceId: tenant.workspaceId,
+            storeId: order.storeId,
+            customerId: cRow.id,
+            orderId: order.id,
+            returnId: rma.id,
+            kind: "rma_credit",
+            amountMinor,
+            pointsDelta: 0,
+            balanceAfterMinor: nextCredit,
+            pointsAfter: curPoints,
+            currencyCode: cur,
+            reason: `RMA ${rma.rmaNumber || rma.id.slice(0, 8)} Store Credit Refund`,
+            actorId: tenant.userId,
+          });
+        }
+      }
 
       await this.audit.log(
         {
